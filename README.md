@@ -1,15 +1,13 @@
 <p align="center">
-  <img src="assets/claude_scientist.png" width="150" alt="Pixel-art Claude in a lab coat and goggles at the bench — Claude Code, the conductor of this pipeline"><br>
-  <sub><em>Claude Code — your resident cryo-ET conductor, at the bench.</em></sub>
+  <img src="assets/claude_scientist.png" width="150" alt="Pixel-art Claude in a lab coat and goggles at the bench"><br>
+  <sub><em>Claude Code hosts the conductor in the demo.</em></sub>
 </p>
 
 # OPUS-ET-AGENT — agentic cryo-ET pipeline
 
-A supervised-autonomy **conductor** (Claude Code) that drives the cryo-ET reconstruction
-pipeline end-to-end — **WARP → AreTomo2 → PyTOM → OPUS-ET → M** — pausing at each scientific
-**gate** for a human sign-off, self-correcting known failures, and mapping the refined molecules
-back **inside the cell** (ChimeraX/ArtiaX). Built on top of a set of great cryo-ET data-processing
-software — **WARP/M**, **AreTomo2**, **PyTOM**, **OPUS-ET**, **ChimeraX**, and **ArtiaX**.
+The `opus-et-conductor` skill guides an agent in Claude Code, Codex, or Antigravity through
+**WARP → AreTomo2 → PyTOM → OPUS-ET → M**. The agent runs reconstruction, prepares QC evidence,
+and pauses for scientific sign-off. ChimeraX and ArtiaX place the refined molecules back inside the cell.
 
 <p align="center">
   <img src="demo/qc/finale/finale_insitu_still.png" width="860" alt="Thousands of ribosomes (blue) and fatty-acid synthase (gold) placed at their refined poses inside one real tomogram"><br>
@@ -33,11 +31,9 @@ multi-particle refinement. That pipeline is long and fragile, spans half a dozen
 packages, and is gated by expert judgment at nearly every step — which is why in-cell structural
 biology stays expensive and low-throughput.
 
-**This project puts an AI agent in the driver's seat.** Claude Code runs the whole chain
-end-to-end with *supervised autonomy*: it discovers the toolchain, configures and submits the
-cluster jobs, runs the QC at each stage, and — crucially — **stops at each scientific checkpoint
-and hands the decision to a human**, backing that decision with the evidence it computed. The
-payoff is in the results: on a real dataset ([EMPIAR-10988](https://www.ebi.ac.uk/empiar/EMPIAR-10988/))
+**This project puts an AI agent in the driver's seat.** In the demo, Claude Code ran the whole chain
+end-to-end. It discovered the toolchain, configured and submitted cluster jobs, and presented
+QC evidence to the scientist for review at each checkpoint. On a real dataset ([EMPIAR-10988](https://www.ebi.ac.uk/empiar/EMPIAR-10988/))
 it drove **two** molecular species to high resolution at once — the **ribosome to 7.76 Å** and
 **fatty-acid synthase to 13.88 Å** — and mapped both back into the cell as *molecular sociology*.
 Why it matters: a weeks-long, expert-only workflow becomes a reproducible, test-covered,
@@ -53,18 +49,18 @@ the two molecules mapped back into the cell:
 
 ## The gates
 
-The agent runs the judgment-support work; the human holds the decision.
+The conductor prepares the evidence. The scientist reviews it and records a decision at each checkpoint.
 
-1. **Gate 1 — alignment QC** — one QC agent per tomogram (parallel), reconstruction slices + a
-   WARP↔AreTomo handedness check.
-2. **Gate 2 — picks QC** — template-matching picks scored + overlaid; runs on **two species**
-   (ribosome and FAS) from one reconstruction set.
-3. **Gate 3 — state selection** — OPUS-ET latent states judged by four converging, mostly
-   template-free signals.
-4. **Gate 4 — resolution** — gold-standard half-map FSC with the phase-randomization correction,
-   plus a **mask–density overlay** that *shows* the mask wraps the molecule without clipping.
-5. **Gate 5 — joint M refinement** — both species in one M population; multi-particle refinement
-   solves the shared tilt-series model with every particle at once (**FAS 25.6 → 13.88 Å**).
+| Checkpoint | Scope | What the scientist reviews |
+| --- | --- | --- |
+| Gate 0 · Setup (`setup`) | Shared | Confirm acquisition settings, including pixel size and tomogram dimensions. |
+| Gate 1 · Alignment and reconstruction (`alignment_qc`) | Shared | Review per-tomogram slices, tilt alignment, and agreement between the raw tilt, AreTomo and WARP volumes. |
+| TM parameters (`tm_params`) | Per species | Choose the template, mask and search parameters. An optional single-tomogram sweep compares candidate settings before full matching. |
+| Gate 2 · Picks (`picks_qc`) | Per species | Inspect pick overlays and scores, choose a threshold, and record excluded series. |
+| Gate 3 · State selection (`state_selection`) | Per species | Compare OPUS-ET cluster maps and consistency metrics to select the states to refine. |
+| Gate 4 · Resolution and refinement (`refine`) | Per species | Inspect the mask overlay and phase-randomization-corrected half-map FSC, then decide whether to proceed to M. |
+
+After Gate 4, joint M refinement uses particles from the participating species to refine their shared tilt-series model. The demo calls this finale “Gate 5” and shows FAS improving from 25.6 Å to 13.88 Å. [Demo refinement results](demo/README.md#gate5)
 
 ## Components
 
@@ -76,54 +72,44 @@ The agent runs the judgment-support work; the human holds the decision.
 
 ## Architecture
 
-Supervised autonomy: the conductor runs the machinery and computes the evidence; the scientist
-makes every judgment call, at five gates.
+The agent client runs `opus-et-conductor`. The diagram shows a desktop client connected to cluster and desktop MCP tools. Skills-only installations follow the same checkpoint protocol using the scripts directly.
 
 ```mermaid
-flowchart LR
-    H(["<b>SCIENTIST</b><br/>the domain expert<br/>intent · decisions at the gates"])
+flowchart TD
+    Scientist["Scientist"]
+    Agent["Claude Code, Codex or Antigravity<br/>opus-et-conductor"]
+    Scientist -->|"Dataset, goals and checkpoint decisions"| Agent
+    Agent -->|"QC evidence for review"| Scientist
 
-    subgraph COND["Claude Code — the Conductor (opus-et-conductor)"]
-      direction TB
-      PRE["preflight<br/>discover toolchain / envs / partitions"]
-      STATE[".opus_run_state.json<br/>phases + gate approvals"]
-      LOOP["per-phase loop<br/>configure → sbatch → monitor → validate → self-correct"]
-      PRE --> STATE --> LOOP
+    subgraph Cluster["Cluster"]
+        Control["Cluster MCP tools<br/>Preflight, validate, submit, poll, diagnose"]
+        Jobs["SLURM jobs · opus-et-warp<br/>Reconstruction, matching, training and refinement"]
+        State[(".opus_run_state.json<br/>Approvals, exclusions, phases and job IDs")]
+        Files["Outputs and logs<br/>Tomograms, picks, maps and QC"]
+        Control -->|"Guarded submission"| Jobs
+        Jobs --> Files
+        Files -->|"Verify outputs"| Control
+        Control -->|"Read and record progress"| State
     end
 
-    subgraph TOOLS["Tool-layer skills it drives"]
-      direction TB
-      WARP["opus-et-warp<br/>WARP · AreTomo2 · PyTOM · OPUS-ET · M"]
-      ANA["opus-et-analysis<br/>QC · masks/FSC · k-means states · picks eval"]
-      VIZ["opus-et-visualize<br/>ChimeraX · ArtiaX in-cell scenes"]
-      WARP ~~~ ANA ~~~ VIZ
-    end
-
-    CLUSTER[("HPC cluster<br/>SLURM · GPU")]
-    STATUS["opus-et-status<br/>local dashboard · polls over SSH"]
-
-    H -->|"dataset + intent"| COND
-    COND ==>|"gate: keep / choose?"| H
-    H ==>|"sign-off + domain-knowledge suggestions"| COND
-    COND -->|drives| TOOLS
-    TOOLS -->|SLURM jobs| CLUSTER
-    CLUSTER -->|"tomograms, maps, metadata"| TOOLS
-    TOOLS -->|QC evidence| COND
-    TOOLS -->|molecules back in the cell| H
-    CLUSTER -.->|"job state · QC images · metadata"| STATUS
-    STATUS -.->|"what is running, what is blocked"| H
-
-    style H fill:#ffe8cc,stroke:#e8590c,stroke-width:4px,font-size:18px
+    Agent -->|"Submit, poll or recover a request"| Control
+    Control -->|"Verified results or failure details"| Agent
+    Agent -->|"Desktop MCP scene tools"| Scene["Local ChimeraX and ArtiaX<br/>Render maps at refined particle poses"]
+    Files -->|"Transfer maps and poses"| Scene
+    Scene -->|"In-cell view"| Scientist
+    Dashboard["opus-et-status<br/>Local dashboard"] -.->|"Read progress and QC over SSH"| Cluster
 ```
 
-**Gates:** 1 alignment QC · 2 picks QC · 3 state selection · 4 resolution · 5 joint-M refinement.
+**When a phase advances.** `opus_submit_phase` checks approvals and inputs, records a submission request, and tracks the SLURM job ID. If the scheduler reply is lost, retrying with the same request ID reconciles the original request. Once the jobs leave the queue, `opus_poll_jobs` moves the phase to `verifying`. The conductor checks outputs before marking it done and advancing. [Conductor workflow](opus-et-conductor/SKILL.md)
+
+**How species share a run.** Reconstruction through Phase 5c is shared. From template matching onward, each species has its own phase records, approvals and particle export directory (by default `subtomo_<label>/`). An exclusion can apply to one species or the whole project. Joint M refinement checks refinement approval for all registered species and records one job with its participant list. [Checkpoint protocol](opus-et-conductor/references/gate_protocols.md)
 
 ## Getting started
 
-OPUS-ET-AGENT provides five skills for Claude Code or Codex. Describe your dataset to `opus-et-conductor` to run the pipeline and review the evidence at each scientific gate. The conductor coordinates `opus-et-warp`, `opus-et-analysis` and `opus-et-visualize`. Use `opus-et-status` to inspect progress.
+OPUS-ET-AGENT provides five skills for Claude Code, Codex, and Antigravity. Describe your dataset to `opus-et-conductor` to run the pipeline and review the evidence at each scientific gate. The conductor coordinates `opus-et-warp`, `opus-et-analysis` and `opus-et-visualize`. Use `opus-et-status` to inspect progress.
 
 **Prerequisites**
-- An agent that runs the skills. Choose [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex/).
+- An agent that runs the skills. Supported clients include Antigravity, [Claude Code](https://code.claude.com/docs), and [Codex](https://developers.openai.com/codex/).
 - **For a real run** — an HPC cluster (SLURM + GPUs) with the cryo-ET toolchain the skills drive: **WARP** (the [`alncat` fork](https://github.com/alncat/warp), required for `--dont_correct_ctf_3d` / `--output_ctf_csv`), **AreTomo2**, **PyTOM**, **OPUS-ET** (`dsdsh`), and **M** (`MTools` / `MCore`), each in its conda env. The conductor's preflight probes for these and reports whatever is missing — it does not install them.
 - **For the in-cell finale** — a local **ChimeraX 1.10 + ArtiaX 0.7.0** desktop (the render runs locally, not on the cluster).
 
@@ -215,7 +201,7 @@ For a checkpoint decision, the server asks the scientist through the MCP client'
 
 ### Start a run
 
-Open Claude Code or Codex in your working directory and give the conductor the dataset location.
+Open your agent client in the working directory and give the conductor the dataset location.
 
 > *"I have a cryo-ET dataset to process end-to-end, on my `<cluster>` cluster; frames + acquisition MDOCs are under `<DATA_DIR>`. Use the OPUS-ET conductor: preflight the toolchain, auto-detect the acquisition parameters, write and validate `pipeline.conf`, and begin the pipeline — pausing at each scientific checkpoint for my sign-off."*
 
