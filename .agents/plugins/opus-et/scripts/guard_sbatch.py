@@ -39,6 +39,8 @@ GATE_LABELS = {
     "refine": "Gate 4 - resolution sign-off",
 }
 
+SHARED_GATES = frozenset({"setup", "alignment_qc"})
+
 # Prerequisite human gates per SLURM script (from opus-et-conductor/references/gate_protocols.md
 # and opus-et-warp/scripts/manifest.yml).
 SCRIPT_REQUIRED_GATES: dict[str, tuple[str, ...]] = {
@@ -256,8 +258,50 @@ def _project_for_job(tokens, cwd, env):
     return _local_path(fields[0], cwd) if len(fields) == 1 else None
 
 
-def extract_sbatch_calls(cmd, cwd, env=None, *, is_remote=False):
-    """Track the effective directory and variables independently for each submission."""
+def _parse_single_conf_scalar(conf_path: Path, var_name: str) -> str | None:
+    try:
+        config = conf_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    matches = re.findall(rf"^\s*(?:export\s+)?{re.escape(var_name)}=(.*)$", config, re.MULTILINE)
+    if len(matches) != 1:
+        return None
+    try:
+        fields = shlex.split(matches[0], comments=True)
+    except ValueError:
+        return None
+    if len(fields) != 1:
+        return None
+    val = fields[0].strip()
+    if not val or any(ch in val for ch in "$`*?[]"):
+        return None
+    return val
+
+
+def _species_for_job(tokens, cwd, env) -> tuple[str | None, bool]:
+    """Return (species_label, ambiguous) when TM_LABEL or SPECIES_CONF is explicitly set."""
+    if "TM_LABEL" in env:
+        val = env["TM_LABEL"].strip()
+        if not val or any(ch in val for ch in "$`*?[]"):
+            return None, True
+        if "SPECIES_CONF" in env:
+            config = _local_path(env["SPECIES_CONF"], cwd)
+            if config is None or _parse_single_conf_scalar(config, "TM_LABEL") != val:
+                return None, True
+        return val, False
+    if "SPECIES_CONF" in env:
+        conf_path = _local_path(env["SPECIES_CONF"], cwd)
+        if conf_path is None:
+            return None, True
+        label = _parse_single_conf_scalar(conf_path, "TM_LABEL")
+        if label is None:
+            return None, True
+        return label, False
+    return None, False
+
+
+def _extract_sbatch_contexts(cmd, cwd, env=None, *, is_remote=False):
+    """Track effective project dir and optional species context per sbatch call."""
     calls = []
     env = dict(env or {})
     segments = _split_shell_segments(cmd)
@@ -294,29 +338,41 @@ def extract_sbatch_calls(cmd, cwd, env=None, *, is_remote=False):
         elif exe == "sbatch":
             job_cwd, job_env = _submission_context(tokens, cwd, call_env)
             job_dir = None if is_remote or uncertain else _project_for_job(tokens, job_cwd, job_env)
-            calls.append((tokens, job_dir, is_remote))
+            species, sp_ambig = (None, False) if is_remote or uncertain else _species_for_job(tokens, job_cwd, job_env)
+            calls.append((tokens, job_dir, is_remote, species, sp_ambig))
         elif exe == "ssh":
             remote = _extract_ssh_remote_command(tokens)
             if remote:
                 # Keep the local launch directory only for the replay veto.
-                remote_calls = extract_sbatch_calls(remote, None, is_remote=True)
-                calls.extend((args, cwd, True) for args, _, _ in remote_calls)
+                remote_calls = _extract_sbatch_contexts(remote, None, is_remote=True)
+                calls.extend((args, cwd, True, None, False) for args, _, _, _, _ in remote_calls)
         elif exe in ("sh", "bash", "zsh"):
             nested = _extract_subshell_command(tokens)
             if nested:
-                calls.extend(extract_sbatch_calls(nested, None if uncertain else cwd, call_env, is_remote=is_remote))
+                calls.extend(_extract_sbatch_contexts(nested, None if uncertain else cwd, call_env, is_remote=is_remote))
     return calls
 
 
-def gate_approved(state: dict[str, Any], gate: str) -> bool:
+def extract_sbatch_calls(cmd, cwd, env=None, *, is_remote=False):
+    """Track the effective directory and variables independently for each submission."""
+    return [(t, d, r) for t, d, r, _, _ in _extract_sbatch_contexts(cmd, cwd, env, is_remote=is_remote)]
+
+
+def gate_approved(state: dict[str, Any], gate: str, species: str | None = None) -> bool:
     """Mirror opus-et-conductor/scripts/run_state.py::gate_approved."""
     checkpoints = state.get("checkpoints")
     if not isinstance(checkpoints, list):
         return False
-    records = [
-        c for c in checkpoints
-        if isinstance(c, dict) and c.get("gate") == gate
-    ]
+    sp = (species or "").strip() or None
+    records = []
+    for c in checkpoints:
+        if not isinstance(c, dict) or c.get("gate") != gate:
+            continue
+        if gate not in SHARED_GATES:
+            rec_sp = (str(c.get("species") or "").strip() or None) if c.get("species") is not None else None
+            if rec_sp != sp:
+                continue
+        records.append(c)
     return bool(records) and records[-1].get("decision", "approved") == "approved"
 
 
@@ -355,8 +411,8 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, str]:
     raw_cwd = args.get("Cwd", payload.get("cwd"))
     cwd = _local_path(raw_cwd, None) if isinstance(raw_cwd, str) else None
     result = {"decision": "allow"}
-    for tokens, project, remote in extract_sbatch_calls(cmd, cwd):
-        decision = _evaluate_submission(tokens, project, remote)
+    for tokens, project, remote, species, sp_ambig in _extract_sbatch_contexts(cmd, cwd):
+        decision = _evaluate_submission(tokens, project, remote, species=species, species_ambiguous=sp_ambig)
         if decision["decision"] == "deny":
             return decision
         if decision["decision"] == "force_ask":
@@ -364,7 +420,7 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, str]:
     return result
 
 
-def _evaluate_submission(tokens, project, remote):
+def _evaluate_submission(tokens, project, remote, *, species=None, species_ambiguous=False):
     bad = _is_local_viz_sbatch(tokens)
     if bad is not None:
         return {"decision": "deny", "reason": f"{bad}: run ChimeraX/ArtiaX locally."}
@@ -409,11 +465,28 @@ def _evaluate_submission(tokens, project, remote):
 
     script = _detect_slurm_script(tokens)
     required = SCRIPT_REQUIRED_GATES.get(script, ())
-    missing = [g for g in required if not gate_approved(state, g)]
+    if species_ambiguous and any(g not in SHARED_GATES for g in required):
+        return {
+            "decision": "force_ask",
+            "reason": (
+                f"Could not resolve TM_LABEL from SPECIES_CONF/TM_LABEL for {script}. "
+                "Confirm species-specific gate approvals before submitting."
+            ),
+        }
+    missing = [
+        g for g in required
+        if not gate_approved(state, g, species=None if g in SHARED_GATES else species)
+    ]
+    if script == "warp_m_refine.slurm" and state.get("project", {}).get("species"):
+        missing = [gate for gate in missing if gate != "refine"]
+        for label in state.get("project", {}).get("species", []):
+            if not gate_approved(state, "refine", label):
+                return {"decision": "deny", "reason": f"Joint refinement lacks refine approval for {label}"}
     if missing:
         formatted = ", ".join(f"{g} ({GATE_LABELS[g]})" for g in missing)
+        sp_note = f" for species '{species}'" if species and any(g not in SHARED_GATES for g in missing) else ""
         return {"decision": "deny",
-                "reason": f"Blocked {script}: missing approval in {state_file}: {formatted}."}
+                "reason": f"Blocked {script}: missing approval{sp_note} in {state_file}: {formatted}."}
 
     return {"decision": "allow"}
 

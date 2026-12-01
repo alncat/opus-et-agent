@@ -49,22 +49,18 @@ Use `with run_state.edit_state(work_dir) as state:` for updates shared across se
 For each phase from `opus-et-warp/scripts/manifest.yml` (skip phases marked
 `optional: true` unless the user opts in — e.g. Phase 8a's density-shaped training
 mask, since 8b auto-creates a default sphere):
-1. `validate.sh --phase N --assume-env` (pre-check). Pass `--assume-env` because
-   preflight (§0) already verified the toolchain — it skips validate.sh's
-   env/tool-existence checks (sections 3 & 4) so they aren't re-run every phase,
-   while all phase-readiness checks (config, required vars, derived sanity,
-   per-tomostar completion) still run. Drop `--assume-env` only when running
-   validate.sh standalone without a completed preflight. Resolve derived values.
+1. Run `validate.sh --phase N --assume-env` after preflight. This checks configuration,
+   derived values and per-tomostar completion. Omit `--assume-env` for standalone validation.
 2. If a gate precedes this phase and is unapproved → open checkpoint (see
    [gate_protocols.md](./references/gate_protocols.md)), wait, record the decision.
-3. `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/<script>"` with the cluster's
-   partition/gres overrides (`sbatch --partition=<partition> --gres=gpu:<count> --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/<script>"`). Record `set_phase(state, N, "running", job_ids=[job_id])`; save state.
-4. Monitor squeue (background). On completion → verifying. For a run that will
-   span several phases, offer to launch the `opus-et-status` dashboard
-   (`python3 opus-et-status/scripts/status_server.py --host <alias> --work-dir $WORK_DIR`):
-   jobs, phases, open gates, log tails and QC images in a browser, scoped to this
-   run directory, nothing installed on the cluster. It is a viewer — the conductor
-   still owns `.opus_run_state.json`.
+3. With the cluster MCP connection, use `opus_submit_phase` with the phase, script and
+   species configuration. It checks the gate, validates inputs, submits and records the job ID.
+   Reuse the same request ID after an interruption. With a skills-only installation,
+   submit with `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/<script>"`
+   and record the job ID against the corresponding species and phase.
+4. Poll with `opus_poll_jobs`. When jobs leave the queue, verify outputs and inspect
+   failure logs. For multi-phase runs, offer the `opus-et-status` dashboard for jobs,
+   gates, logs and QC images (`python3 opus-et-status/scripts/status_server.py --host <alias> --work-dir $WORK_DIR`).
 5. Verify outputs via `validate.sh --json`. On failure, consult
    [diagnose_catalog.md](./references/diagnose_catalog.md); auto-fix only known-and-safe cases, else escalate.
 6. Advance.
@@ -78,8 +74,7 @@ tomogram; Gate 4 = half-map split + molecule mask + gold-standard FSC sign-off, 
 `train_opuset_fixed.slurm` / `gen_mask_from_map.py` / `compute_fsc.py`). M refinement after
 Gate-4 sign-off is also **implemented** — it's the non-optional manifest `M` phase
 (`warp_m_setup/create_species/refine/update_mask/export.slurm`) that the per-phase loop drives,
-and it has been run to convergence on the demo data. The remaining pending item is the
-`tm_params` gate's matching-params auto-tune (its mask half is done via `tm_auto_mask.py`).
+and it has been run to convergence on the demo data. The `tm_params` gate supports parameter sweeps via `opus_tm_auto_tune` and mask sizing via `tm_auto_mask.py`.
 
 ## Multiple species (same tomograms, different templates)
 Template matching onward is namespaced by `TM_LABEL`, so several species share one
@@ -91,11 +86,15 @@ reconstruction set. To add a species (e.g. `fas` alongside `ribo`):
   (e.g. `subtomo_<label>`) for training. `DATADIR` does not redirect WARP export.
 - Pass it to every Phase-6+ script via `--export=ALL,SKILL_DIR="$SKILL_DIR",SPECIES_CONF="$SKILL_DIR/species_<label>.conf"`.
 - Outputs auto-namespace under the label: `template_matching/<label>/`, `opuset/<label>/z<ZDIM>/`.
-- Serialize exports sharing a WARP processing tree. Before another export, preserve
-  `subtomo/` as `subtomo_<label>/` and update both STAR image paths and `DATADIR`;
-  see `opus-et-warp/references/workflow.md` §7.1. Existing particles block export by default.
-- State currently tracks one active species per phase. Use separate run/state directories
-  for concurrent species; never reuse one species' approvals for another.
+- Serialize exports sharing a WARP processing tree. When `DATADIR` points outside
+  `subtomo/` (e.g. `subtomo_<label>`), `warp_export_particles.slurm` automatically
+  moves `subtomo/` to `DATADIR` and rewrites `$EXPORT_STAR` paths via
+  `export_guard.sh` (`isolate_subtomo_export.py`), leaving `subtomo/` clean for the
+  next species. Existing particles still block export by default.
+- `.opus_run_state.json` namespaces species-scoped phases (`<species>:<phase>` for
+  Phases 6–8d and per-species M steps). Joint MCore submissions record one `M` phase with its participant list. State also namespaces species-scoped gates (`tm_params`, `picks_qc`, `state_selection`,
+  `refine`), while sharing `setup` and `alignment_qc` across species. Approvals
+  never leak across species; pass `species` to `run_state` / MCP checkpoint tools.
 
 ## Visualization finale
 After a high-res map + poses exist, hand off to the `opus-et-visualize` skill.
@@ -125,12 +124,14 @@ in `demo/qc/finale/` and `demo/qc/gate4_resolution/`.
 ```
 scripts/
   preflight.py         # CLI + library — toolchain/partition discovery probes (probe())
-  run_state.py         # library — owns .opus_run_state.json (schema v1): init / load / save / derive
+  run_state.py         # CLI + library — owns .opus_run_state.json (schema v1, multi-species): init / load / edit / confirm
+  diagnose_log.py      # CLI + library — deterministic SLURM .err (HEAD+TAIL) / .out failure matcher
 references/
   gate_protocols.md    # per-gate Prepare/Decide/Persist protocols (0, 1, tm_params, 2, 3, 4)
   demo_recording.md    # replay-mode record runbook (per-gate copy-paste prompts)
   diagnose_catalog.md  # known-failure catalog for self-correction
-tests/                 # pytest — test_preflight, test_run_state, test_run_state_derive, test_validate_json
+tests/                 # pytest — test_preflight, test_run_state, test_run_state_derive,
+                       #   test_multispecies_state, test_diagnose_log, test_validate_json
 ```
 The phase scripts + `validate.sh` + `manifest.yml` live in the `opus-et-warp` skill, not here;
 the browser dashboard is the `opus-et-status` skill.

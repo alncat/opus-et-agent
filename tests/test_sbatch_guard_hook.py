@@ -304,3 +304,36 @@ def test_conditional_directory_change_cannot_supply_approval(tmp_path):
     _write_state(another, checkpoints=[{"gate": "setup"}])
     event = _payload("test -d data || cd another; sbatch warp_ts_ctf.slurm", tmp_path)
     assert guard.evaluate_hook(event)["decision"] == "force_ask"
+
+
+def test_species_gate_approvals_do_not_leak_between_species(tmp_path):
+    skill = tmp_path / "warp_skill"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "pipeline.conf").write_text(f'WORK_DIR="{tmp_path}"\n', encoding="utf-8")
+    spec_ribo = skill / "species_ribo.conf"
+    spec_fas = skill / "species_fas.conf"
+    spec_ribo.write_text('TM_LABEL="ribo"\n', encoding="utf-8")
+    spec_fas.write_text('TM_LABEL="fas"\n', encoding="utf-8")
+
+    _write_state(
+        tmp_path,
+        checkpoints=[
+            {"gate": "alignment_qc", "decision": "approved"},
+            {"gate": "tm_params", "species": "ribo", "decision": "approved"},
+        ],
+    )
+
+    cmd_ribo = f"sbatch --export=ALL,SKILL_DIR={skill},SPECIES_CONF={spec_ribo} {skill}/scripts/run_tm_sequential.slurm"
+    cmd_fas = f"sbatch --export=ALL,SKILL_DIR={skill},SPECIES_CONF={spec_fas} {skill}/scripts/run_tm_sequential.slurm"
+    assert guard.evaluate_hook(_payload(cmd_ribo, tmp_path))["decision"] == "allow"
+    fas_res = guard.evaluate_hook(_payload(cmd_fas, tmp_path))
+    assert fas_res["decision"] == "deny"
+    assert "fas" in fas_res["reason"] and "tm_params" in fas_res["reason"]
+
+
+def test_unreadable_species_conf_fails_closed_with_force_ask(tmp_path):
+    _write_state(tmp_path, checkpoints=[{"gate": "picks_qc", "decision": "approved"}])
+    cmd = "sbatch --export=ALL,SPECIES_CONF=missing_species.conf opus-et-warp/scripts/train_opuset.slurm"
+    res = guard.evaluate_hook(_payload(cmd, tmp_path))
+    assert res["decision"] == "force_ask"
+    assert "TM_LABEL" in res["reason"]

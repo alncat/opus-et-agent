@@ -84,8 +84,13 @@ if [ ! -d "$TM_WARP_DIR" ]; then
     exit 1
 fi
 
+if [ -f "$WORK_DIR/.opus_run_state.json" ]; then
+    python3 "$SCRIPT_DIR/scripts/apply_exclusions.py" --work-dir "$WORK_DIR" --input-dir "$TM_WARP_DIR" \
+        --kind export --species "$TM_LABEL" --action check || exit 1
+fi
+
 # Count input files
-NUM_INPUT=$(find "$TM_WARP_DIR" -name "$INPUT_PATTERN" -type f 2>/dev/null | wc -l)
+NUM_INPUT=$(find "$TM_WARP_DIR" -maxdepth 1 -name "$INPUT_PATTERN" -type f 2>/dev/null | wc -l)
 if [ $NUM_INPUT -eq 0 ]; then
     echo "ERROR: No STAR files matching '$INPUT_PATTERN' in $TM_WARP_DIR"
     exit 1
@@ -108,7 +113,13 @@ echo ""
 
 # -----------------------------------------------------------------------------
 source "$SCRIPT_DIR/scripts/export_guard.sh" || exit 1
-lock_export_target || exit 1
+lock_export_target "$EXPORT_STAR" "${DATADIR:-}" || exit 1
+[ "${export_recovered:-0}" = 0 ] || exit 0
+if [ "${ABORT_ON_EXISTING_SUBTOMO:-1}" != 0 ] && { [ -e "$EXPORT_STAR" ] ||
+    { [ -d "${DATADIR:-}" ] && [ -n "$(find "$DATADIR" -mindepth 1 -print -quit)" ]; }; }; then
+    echo "Export destination already occupied: $EXPORT_STAR or $DATADIR" >&2
+    exit 1
+fi
 
 # -----------------------------------------------------------------------------
 # Run Export Particles
@@ -157,6 +168,8 @@ if [ $EXIT_CODE -ne 0 ]; then
     exit 1
 fi
 
+isolate_export_target || exit 1
+
 # -----------------------------------------------------------------------------
 # Summary
 # -----------------------------------------------------------------------------
@@ -169,7 +182,7 @@ echo "End time: $(date)"
 echo ""
 echo "Output files:"
 echo "  - STAR file: $EXPORT_STAR"
-echo "  - Subtomograms: warp_tiltseries/subtomo/TS_XXX/*.mrc"
+echo "  - Subtomograms: ${DATADIR:-$export_processing_dir/subtomo}"
 echo "  - CTF CSV: next to the exported subtomograms"
 echo ""
 echo "Next steps:"

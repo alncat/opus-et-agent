@@ -96,7 +96,14 @@ PROCESSED=0
 FAILED=0
 
 # Build sorted list of tomostar files — canonical tilt series list
-mapfile -t tomostar_files < <(find "$TOMOSTAR_DIR" -name "*.tomostar" -type f | sort)
+if [ -f "$WORK_DIR/.opus_run_state.json" ]; then
+    eligible=$(python3 "$SCRIPT_DIR/scripts/apply_exclusions.py" --work-dir "$WORK_DIR" --input-dir "$TOMOSTAR_DIR" \
+        --kind tomostar --species "$TM_LABEL" --action active) || exit 1
+    tomostar_files=()
+    if [ -n "$eligible" ]; then mapfile -t tomostar_files <<< "$eligible"; fi
+else
+    mapfile -t tomostar_files < <(find "$TOMOSTAR_DIR" -path "$TOMOSTAR_DIR/excluded" -prune -o -name "*.tomostar" -type f -print | sort)
+fi
 
 if [ ${#tomostar_files[@]} -eq 0 ]; then
     echo "ERROR: No .tomostar files found in $TOMOSTAR_DIR"

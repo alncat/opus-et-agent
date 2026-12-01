@@ -59,7 +59,7 @@ MCORE_ARGS=(--population "$POPULATION_FILE" --perdevice_refine "$PERDEVICE_REFIN
 echo "Running MCore on $POPULATION_FILE"
 echo "  args: ${MCORE_ARGS[*]}"
 
-MCore "${MCORE_ARGS[@]}"
+MCore "${MCORE_ARGS[@]}" || exit $?
 
 echo ""
 echo "Done. Refined half maps in ${M_DIR}/species/<name>/<species>_half1.mrc and <species>_half2.mrc."

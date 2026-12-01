@@ -12,19 +12,33 @@
 
 # Run the ordinary TM stages against exactly one active series in fresh output directories.
 set -e
+SCRIPT_DIR="${SKILL_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+export SKILL_DIR="$SCRIPT_DIR"
+if [[ $# == 0 && -n ${TM_TUNE_SPEC:-} ]]; then
+    source "$SCRIPT_DIR/pipeline.conf"
+    mkdir -p "$WORK_DIR/tm_pilots"
+    sweep=$(mktemp -d "$WORK_DIR/tm_pilots/sweep.XXXXXXXX")
+    echo "Sweep report directory: $sweep/results"
+    exec "${OPUS_ET_PYTHON:-python3}" "${OPUS_TM_TUNER:-$SCRIPT_DIR/../opus-et-analysis/scripts/tm_auto_tune.py}" run \
+        "$TM_TUNE_SPEC" --scripts "$SCRIPT_DIR/scripts" --out "$sweep/results"
+fi
 if [[ $# != 1 || ! $1 =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ]]; then
     echo "Usage: sbatch tm_pilot.slurm <tomostar basename without extension>" >&2
     exit 2
 fi
 series=$1
-export SKILL_DIR=${SKILL_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
-SCRIPT_DIR=$SKILL_DIR
 source "$SKILL_DIR/pipeline.conf"
 species_conf=${SPECIES_CONF:-"$SKILL_DIR/species.conf"}
 species_conf=$(realpath "$species_conf")
 source "$species_conf"
 cd "$WORK_DIR"
+TOMOSTAR_DIR=$(realpath "$TOMOSTAR_DIR")
 input="$TOMOSTAR_DIR/$series.tomostar"
+if [[ -f "$WORK_DIR/.opus_run_state.json" ]]; then
+    eligible=$(python3 "$SCRIPT_DIR/scripts/apply_exclusions.py" --work-dir "$WORK_DIR" --input-dir "$TOMOSTAR_DIR" \
+        --kind tomostar --species "$TM_LABEL" --action active) || exit 1
+    grep -Fxq -- "$input" <<< "$eligible" || { echo "Series not eligible for $TM_LABEL: $series" >&2; exit 1; }
+fi
 if [[ ! -f "$input" ]]; then
     echo "No active tomostar at $input" >&2
     exit 1
@@ -60,3 +74,20 @@ conda activate "$PYTOM_ENV"
 result="$pilot/${series}_scored.star"
 python3 "$SKILL_DIR/scripts/tm_pilot_star.py" "$pilot/particles/${series}_particles.xml" "$result"
 echo "Pilot candidate STAR: $result"
+
+if [[ ${OPUS_PILOT_BACKGROUND:-0} == 1 ]]; then
+    python3 - "$pilot" <<'PYBG'
+import json, sys
+from pathlib import Path
+import numpy as np
+from pytom.agnostic.io import read
+base = Path(sys.argv[1])
+scoremap, = (base / "jobs").rglob("scores_*.em")
+sample = np.asarray(read(str(scoremap)))[::4, ::4, ::4]
+sample = sample[np.isfinite(sample) & (sample != 0)]
+if not sample.size or sample.std() == 0:
+    sys.exit("No nonconstant score-map background")
+(base / "background.json").write_text(json.dumps({"mean": float(sample.mean()), "std": float(sample.std())}))
+PYBG
+fi
+if [[ -n ${OPUS_PILOT_RESULT:-} ]]; then printf '%s\n' "$result" > "$OPUS_PILOT_RESULT"; fi

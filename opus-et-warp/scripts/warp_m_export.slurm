@@ -65,7 +65,6 @@ if [ ${#SPECIES_DIRS[@]} -gt 1 ]; then
 fi
 
 source "$SCRIPT_DIR/scripts/export_guard.sh" || exit 1
-lock_export_target || exit 1
 
 SPECIES_DIR="${SPECIES_DIRS[0]}"
 SPECIES_NAME=$(basename "$SPECIES_DIR")
@@ -74,6 +73,17 @@ if [ -z "$OUTPUT_STAR" ]; then
 fi
 
 # -----------------------------------------------------------------------------
+processing=$(python3 "$SCRIPT_DIR/scripts/warp_settings.py" processing-folder "$TILTSERIES_SETTINGS") || exit 1
+refined_dir=""
+if [ -n "${DATADIR:-}" ] && [ "$(realpath -m "$DATADIR")" != "$(realpath -m "$processing/subtomo")" ]; then
+    refined_dir="$processing/subtomo_${SPECIES_NAME}_refined"
+fi
+lock_export_target "$OUTPUT_STAR" "$refined_dir" || exit 1
+[ "${export_recovered:-0}" = 0 ] || exit 0
+if [ "${ABORT_ON_EXISTING_SUBTOMO:-1}" != 0 ] && { [ -e "$OUTPUT_STAR" ] || [ -e "$refined_dir" ]; }; then
+    echo "Refined export destination already exists: $OUTPUT_STAR or $refined_dir" >&2
+    exit 1
+fi
 # Step 1: convert each <species>_particles.star (WARP) → _relion.star (RELION)
 # -----------------------------------------------------------------------------
 PARTICLES_STARS=("${SPECIES_DIR}"/*_particles.star)
@@ -147,6 +157,9 @@ if [ ! -s "$export_star_tmp" ]; then
     exit 1
 fi
 mv -f "$export_star_tmp" "$OUTPUT_STAR" || exit 1
+if [ -n "$refined_dir" ]; then
+    DATADIR="$refined_dir" EXPORT_STAR="$OUTPUT_STAR" isolate_export_target || exit 1
+fi
 
 echo ""
 echo "Done. Refined export complete for $SPECIES_NAME."

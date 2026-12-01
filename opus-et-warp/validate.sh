@@ -393,6 +393,23 @@ else
 fi
 
 # =============================================================================
+# Check the inputs the selected phase will actually consume.
+check_exclusions() {
+    local kind="$1" dir="$2" details
+    [ -n "$dir" ] || return 0
+    if ! details=$(cd "$WORK_DIR" && python3 "$SCRIPTS/apply_exclusions.py" --work-dir . \
+        --input-dir "$dir" --kind "$kind" --species "${TM_LABEL:-}" --action check 2>&1); then
+        fail "Excluded series in $kind inputs or unreadable exclusion state: $details"
+    fi
+}
+if [ "$CONFIG_ONLY" != 1 ] && [ -f "${WORK_DIR:-}/.opus_run_state.json" ]; then
+    case "$PHASE" in ""|2|3*|4|5*|6|6c) check_exclusions tomostar "${TOMOSTAR_DIR:-}";; esac
+    case "$PHASE" in ""|6|6d|6e) check_exclusions jobs "${TM_JOBS_DIR:-}";; esac
+    case "$PHASE" in ""|6|6f) check_exclusions particles "${TM_PARTICLES_DIR:-}";; esac
+    case "$PHASE" in ""|6|6g) check_exclusions star "${TM_STAR_DIR:-}";; esac
+    case "$PHASE" in ""|7) check_exclusions export "${TM_WARP_DIR:-}";; esac
+fi
+
 # 2. Placeholder and manifest checks
 # =============================================================================
 banner "2. Placeholder and manifest checks"
@@ -668,20 +685,28 @@ check_per_ts() {
     local phase="$1" desc="$2"; shift 2
     local ts_ok=0 ts_total=0 ts_missing=0
 
-    # Count tomostar files first for the progress bar
-    local ts_count=0
-    for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
-        [ -f "$ts_file" ] && ((ts_count++))
-    done
-
+    local -a members
+    local ts_file listing
+    members=()
+    if [[ "$phase" == 6* || "$phase" == 7 ]] && [[ -n "${TM_LABEL:-}" && -f "$WORK_DIR/.opus_run_state.json" ]]; then
+        listing=$(python3 "$SCRIPTS/apply_exclusions.py" --work-dir "$WORK_DIR" --input-dir "$TOMOSTAR_DIR" \
+            --kind tomostar --species "$TM_LABEL" --action active) || { fail "Cannot read active series for $TM_LABEL"; return; }
+        while IFS= read -r ts_file; do
+            [[ -f "$ts_file" ]] && members+=("$ts_file")
+        done <<< "$listing"
+    else
+        for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
+            [[ -f "$ts_file" ]] && members+=("$ts_file")
+        done
+    fi
+    local ts_count=${#members[@]}
     if [ "$ts_count" -eq 0 ]; then
         info "Phase $phase: no tomostar files to check ($desc)"
         return
     fi
 
     local ts_idx=0
-    for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
-        [ ! -f "$ts_file" ] && continue
+    for ts_file in "${members[@]}"; do
         ((ts_total+=1))
         ((ts_idx+=1))
 

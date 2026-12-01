@@ -25,6 +25,47 @@ GATES = [
     ('refine', 'Gate 4 - resolution sign-off'),
 ]
 
+SHARED_GATES = frozenset({'setup', 'alignment_qc'})
+SPECIES_GATES = frozenset({'tm_params', 'picks_qc', 'state_selection', 'refine'})
+SHARED_PHASES = frozenset({'1', '2', '3', '3a', '3b', '3c', '3.5', '4', '5', '5a', '5b', '5c'})
+
+
+def normalize_species(species):
+    """Return a clean species label or None for unscoped/shared entries."""
+    if species is None:
+        return None
+    label = str(species).strip()
+    return label or None
+
+
+def phase_key(phase, species=None):
+    """Namespace species-scoped phases as '<species>:<phase>'; keep shared phases bare."""
+    text = str(phase)
+    sp = normalize_species(species)
+    if sp and ':' in text and not text.startswith(sp + ':'):
+        raise ValueError(f"Phase {text} belongs to another species")
+    if sp is None or ':' in text or text in SHARED_PHASES:
+        return text
+    return f'{sp}:{text}'
+
+
+def _register_species(state, species):
+    sp = normalize_species(species)
+    if sp is None:
+        return
+    project = state.setdefault('project', {})
+    names = project.setdefault('species', [])
+    if sp not in names:
+        names.append(sp)
+
+
+def _checkpoint_matches(record, gate, species=None):
+    if not isinstance(record, dict) or record.get('gate') != gate:
+        return False
+    if gate in SHARED_GATES:
+        return True
+    return normalize_species(record.get('species')) == normalize_species(species)
+
 
 def phase_job_ids(entry):
     """Canonical list, with compatibility for previously documented job keys."""
@@ -36,29 +77,36 @@ def phase_job_ids(entry):
     return [str(v) for v in values]
 
 
-def gate_approved(state, gate):
+def gate_approved(state, gate, species=None):
     # Old protocols omitted decision; retain those recorded approvals. New
     # records always carry a decision, and the latest record supersedes earlier ones.
+    # For species-scoped gates, approvals never leak across species labels.
     records = [c for c in state.get('checkpoints', [])
-               if isinstance(c, dict) and c.get('gate') == gate]
+               if _checkpoint_matches(c, gate, species)]
     return bool(records) and records[-1].get('decision', 'approved') == 'approved'
 
 
-def record_checkpoint(state, gate, decision, phase=None, **evidence):
+def record_checkpoint(state, gate, decision, phase=None, species=None, **evidence):
     """Record an explicit human decision; caller saves state with save_state."""
     if gate not in dict(GATES) or decision not in ('approved', 'rejected', 'pending'):
         raise ValueError('unknown gate or checkpoint decision')
+    sp = None if gate in SHARED_GATES else normalize_species(species)
     record = dict(evidence, gate=gate, decision=decision)
+    if sp is not None:
+        record['species'] = sp
+        _register_species(state, sp)
     if phase is not None:
-        record['phase'] = str(phase)
-        set_phase(state, phase, 'ready' if decision == 'approved' else 'checkpoint', gate=gate)
+        key = phase_key(phase, sp)
+        record['phase'] = key
+        set_phase(state, phase, 'ready' if decision == 'approved' else 'checkpoint',
+                  species=sp, gate=gate)
     state.setdefault('checkpoints', []).append(record)
     return state
 
 
-def open_checkpoint(state, gate, phase):
+def open_checkpoint(state, gate, phase, species=None):
     """Park the next phase at a gate without implying scientific approval."""
-    return record_checkpoint(state, gate, 'pending', phase=phase)
+    return record_checkpoint(state, gate, 'pending', phase=phase, species=species)
 
 PHASE_STATUSES = {
     "pending", "ready", "running", "verifying",
@@ -156,34 +204,42 @@ def init_state(work_dir, **kw):
         return state
 
 
-def gate_generation(state, gate):
-    return sum(c.get("gate") == gate for c in state["checkpoints"])
+def gate_generation(state, gate, species=None):
+    return sum(_checkpoint_matches(c, gate, species) for c in state["checkpoints"])
 
 
-def confirm_gate(work_dir, gate, decision, phase, evidence, generation, reviewer, channel):
+def confirm_gate(work_dir, gate, decision, phase, evidence, generation, reviewer, channel,
+                 *, species=None):
     """Commit exactly the reviewed gate decision, after the human interaction."""
+    sp = None if gate in SHARED_GATES else normalize_species(species)
     with edit_state(work_dir) as state:
-        if gate_generation(state, gate) != generation:
+        if gate_generation(state, gate, sp) != generation:
             raise ValueError("Checkpoint changed during review; review the current checkpoint again")
-        latest = next((c for c in reversed(state["checkpoints"]) if c.get("gate") == gate), {})
+        latest = next((c for c in reversed(state["checkpoints"])
+                       if _checkpoint_matches(c, gate, sp)), {})
         if phase is None and latest.get("decision") == "pending":
             phase = latest.get("phase")
         confirmation = {"reviewer": reviewer, "channel": channel,
                         "time_utc": datetime.now(timezone.utc).isoformat()}
-        record_checkpoint(state, gate, decision, phase,
+        record_checkpoint(state, gate, decision, phase, species=sp,
                           **dict(evidence, confirmation=confirmation))
     return state
 
 
-def set_phase(state, phase, status, **fields):
+def set_phase(state, phase, status, species=None, **fields):
     if status not in PHASE_STATUSES:
         raise ValueError(f"unknown phase status: {status!r}")
-    entry = state["phases"].setdefault(str(phase), {})
+    sp = normalize_species(species)
+    key = phase_key(phase, sp)
+    entry = state["phases"].setdefault(key, {})
+    if sp is not None and key != str(phase):
+        _register_species(state, sp)
+        entry["species"] = sp
     if any(k in fields for k in ('job_ids', 'jobs', 'job_id')):
         ids = phase_job_ids(fields)
-        for key in ('jobs', 'job_id'):
-            fields.pop(key, None)
-            entry.pop(key, None)
+        for key_name in ('jobs', 'job_id'):
+            fields.pop(key_name, None)
+            entry.pop(key_name, None)
         fields['job_ids'] = ids
     entry["status"] = status
     entry.update(fields)
@@ -246,18 +302,25 @@ def reconcile_jobs(state, active_ids, query_succeeded=True):
     return state
 
 
-def exclude_tomostar(state, ts_name):
+def exclude_tomostar(state, ts_name, species=None):
     """Record a tilt series as excluded (keep-list, spec §12.2). Idempotent."""
-    excluded = state.setdefault("excluded_tomostar", [])
+    sp = normalize_species(species)
+    excluded = (state.setdefault("species_exclusions", {}).setdefault(sp, []) if sp
+                else state.setdefault("excluded_tomostar", []))
     if ts_name not in excluded:
         excluded.append(ts_name)
     return state
 
 
-def active_tomostars(all_names, state):
+def exclusions(state, species=None):
+    return sorted(set(state.get("excluded_tomostar", [])) |
+                  set(state.get("species_exclusions", {}).get(species, [])))
+
+
+def active_tomostars(all_names, state, species=None):
     """`all_names` minus the excluded set, original order preserved."""
-    excluded = set(state.get("excluded_tomostar", []))
-    return [n for n in all_names if n not in excluded]
+    excluded = {Path(n).name.removesuffix(".tomostar") for n in exclusions(state, species)}
+    return [n for n in all_names if Path(n).name.removesuffix(".tomostar") not in excluded]
 
 
 if __name__ == "__main__":
@@ -270,12 +333,14 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["confirm"])
     parser.add_argument("work_dir", type=Path)
     parser.add_argument("gate", choices=dict(GATES))
+    parser.add_argument("--species", default=None, help="Species label for species-scoped gates (e.g. ribo, fas).")
     args = parser.parse_args()
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.exit(1, "Checkpoint review requires an interactive terminal.\n")
     state = load_state(args.work_dir)
     _check_project(state, args.work_dir)
-    records = [c for c in state["checkpoints"] if c["gate"] == args.gate]
+    sp = None if args.gate in SHARED_GATES else normalize_species(args.species)
+    records = [c for c in state["checkpoints"] if _checkpoint_matches(c, args.gate, sp)]
     if not records or records[-1].get("decision") != "pending":
         parser.exit(1, "Open this checkpoint before reviewing it.\n")
     print(f"Host {socket.gethostname()}, project {args.work_dir.resolve()}")
@@ -283,7 +348,10 @@ if __name__ == "__main__":
     decision = input("Enter approved or rejected, or press Return to cancel: ").strip()
     if decision not in ("approved", "rejected"):
         parser.exit(1, "No decision recorded.\n")
-    evidence = {k: v for k, v in records[-1].items() if k not in ("gate", "decision", "phase", "confirmation")}
+    evidence = {k: v for k, v in records[-1].items()
+                if k not in ("gate", "decision", "phase", "species", "confirmation")}
     confirm_gate(args.work_dir, args.gate, decision, records[-1].get("phase"), evidence,
-                 gate_generation(state, args.gate), pwd.getpwuid(os.getuid()).pw_name, "terminal")
-    print(f"Recorded {decision} for {args.gate}.")
+                 gate_generation(state, args.gate, sp), pwd.getpwuid(os.getuid()).pw_name,
+                 "terminal", species=sp)
+    label = f"{args.gate} ({sp})" if sp else args.gate
+    print(f"Recorded {decision} for {label}.")

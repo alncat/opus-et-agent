@@ -62,9 +62,21 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
   ~1 px). Optionally render a ChimeraX overlay of the resampled template + sphere mask for
   a visual fit check; the default `--target 0.95` is a snug mask that trims flexible outer
   density (raise it for fuller enclosure).
-- Prepare (matching params — Phase 2, pending `tm_auto_tune`): sweep bandpass / angular /
-  mask-radius on one reference-rich tomogram, scored vs the reference pick set (e.g.
-  `sel30.star`) by best-F1 (recall-first, since the reference is curated/incomplete).
+- Plan a sweep with `opus_tm_auto_tune(work_dir, spec)`. Give the MCP tool an absolute
+  JSON spec path; set `submit=true` to run it in a SLURM allocation after alignment approval.
+  Each trial regenerates its template from `INPUT_MRC`, using the production mask and a fresh pilot tree.
+  Supply absolute paths. The first variant is the baseline. A null `lowpass_A` uses the PyTOM default. Example:
+  ```json
+  {"tomo":"TS_034","holdout":"TS_028","budget":500,"species_conf":"/project/species_ribo.conf",
+   "reference":"/project/reference.star","radius_A":80,"ref_angpix":4.738,
+   "variants":[{"invert":0,"lowpass_A":30,"angles":"/project/coarse.em"},
+               {"invert":1,"lowpass_A":20,"angles":"/project/fine.em"}]}
+  ```
+  Use a factorial grid to distinguish polarity, filter and sampling effects. The output
+  `tm_pilots/sweep.*/results/report.json` ranks F1 at a fixed maximum pick count,
+  includes recall, and compares the baseline and winner on the optional held-out series.
+  Without a reference, the peak-to-background score is a visual-review shortlist.
+  Review the evidence before changing species.conf or approving the full run.
 - Set `NUM_CANDIDATES` (top-N peaks/TS to extract, then filter by score) to the target's
   abundance: abundant particles ~5000/TS, sparse species far fewer (FAS ~600/TS — its
   reference has only ~400 picks across all 10 tomograms).
@@ -94,7 +106,7 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
 - Decide: score threshold + suspicious-TS exclusions.
 - Persist: `MIN_SCORE`; record exclusions with `run_state.exclude_tomostar(state, ts)`;
   record the `picks_qc` decision for next phase `7`.
-- Honor the keep-list without editing any SLURM script, by relocating each excluded
+- **Tier 1 input integrity.** Apply the keep-list by relocating each excluded
   TS's INPUT ARTIFACT FOR THE NEXT PHASE out of that phase's input directory (a
   sibling `excluded/` subdir the glob skips):
   - For tomostar-globbing phases (setup / alignment / recon / TM job-gen, which
@@ -108,7 +120,11 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
     remains.
   - Caveat: whether WarpTools actually skips an already-produced artifact this
     way is NOT verified from this repo and must be confirmed by a live
-    integration check. Before submission, list the actual input glob and verify excluded series are absent; after processing, verify the output series list matches the keep-list. State bookkeeping alone is not enforcement.
+    integration check. Before submission, list the actual input glob and verify excluded series are absent; after processing, verify the output series list matches the keep-list. Validation checks recorded exclusions against the selected phase input. For a poor species-specific
+    pick set, pass `species` to `opus_exclude_tomostar`; keep the shared tomostar in place.
+    Preview with `apply_exclusions.py --work-dir "$WORK_DIR" --input-dir "$TM_WARP_DIR" --kind export --species "$TM_LABEL"`.
+    After review add `--action apply`; `--action restore` reverses that move while the exclusion is recorded.
+    Job, particle XML and intermediate STAR inputs use sibling quarantine directories outside recursive searches.
 
 ## Gate 3 — State selection (after Phase 8b + analysis)
 - Prepare: `analyze_opuset.slurm` (`dsdsh analyze` + `dsdsh eval_vol kmeans` → cluster-center
@@ -194,3 +210,10 @@ the intended disjoint selected-particle half-sets. In the QC commands below,
   (input to the in-cell ArtiaX finale).
 - Persist: `artifacts.resolution_A`, the `M_MASK` path, half-map paths, and the `refine` decision
   for next phase `M`.
+
+## Scheduler recovery
+
+Reuse the same `request_id` for a retry. Without one, identical phase and submission
+arguments share a request. Use a fresh ID for an intentional repeat. A persisted intent
+with uncertain acceptance is reconciled using its SLURM comment or its uniquely named
+job logs. If neither proves acceptance, inspect the scheduler before making another request.

@@ -81,6 +81,10 @@ def test_initialize_and_tools_list():
         "opus_gen_gallery_cxc",
         "opus_gen_artiax_scene",
         "opus_check_sbatch",
+        "opus_diagnose_job",
+        "opus_submit_phase",
+        "opus_poll_jobs",
+        "opus_tm_auto_tune",
     }
     assert expected == names
 
@@ -279,7 +283,7 @@ def test_stdio_transport_end_to_end_with_system_python3():
     assert [m["id"] for m in lines] == [1, 2, 3]
     assert lines[0]["result"]["serverInfo"]["name"] == "opus-et"
     assert lines[1]["result"] == {}
-    assert len(lines[2]["result"]["tools"]) == 11
+    assert len(lines[2]["result"]["tools"]) == 15
 
 
 @pytest.mark.parametrize("name, extra", [
@@ -471,3 +475,138 @@ def test_wrong_host_is_rejected_before_any_state_change(tmp_path):
         "work_dir": str(tmp_path), "expected_host": "wrong-" + srv.HOST, "ts_name": "A"})])
     assert replies[-1]["result"]["isError"]
     assert not (tmp_path / ".opus_run_state.json").exists()
+
+
+def test_diagnose_job_mcp_tool(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "train_777.err").write_text(
+        "PoseTracker.load failed: Input rotations have shape (100,3,3) expected (80,3,3)\n",
+        encoding="utf-8",
+    )
+    err, res = _call_tool("opus_diagnose_job", {"work_dir": str(tmp_path), "job_id": "777"})
+    assert not err
+    assert res["status"] == "diagnosed"
+    assert res["matches"][0]["rule_id"] == "stale_pose_pkl"
+    assert res["safe_autofix"] is True
+
+
+def test_submit_phase_and_poll_jobs_with_multispecies_isolation(tmp_path, monkeypatch):
+    # Create a minimal fake skill dir with pipeline.conf pointing at tmp_path
+    skill = tmp_path / "warp_skill"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "pipeline.conf").write_text(f'WORK_DIR="{tmp_path}"\n', encoding="utf-8")
+    (skill / "scripts" / "train_opuset.slurm").write_text("#!/bin/bash\n", encoding="utf-8")
+    spec_fas = skill / "species_fas.conf"
+    spec_fas.write_text('TM_LABEL="fas"\n', encoding="utf-8")
+
+    # Approve Gate 2 ONLY for ribo (not fas)
+    err, _ = _call_tool("opus_record_checkpoint", {
+        "work_dir": str(tmp_path), "gate": "picks_qc", "decision": "approved",
+        "next_phase": "7", "species": "ribo",
+    }, reviewer="ZL")
+    assert not err
+
+    # Submitting fas must be BLOCKED by guard_sbatch
+    err, blocked = _call_tool("opus_submit_phase", {
+        "work_dir": str(tmp_path),
+        "phase": "8b",
+        "script": "train_opuset.slurm",
+        "skill_dir": str(skill),
+        "species": "fas",
+        "species_conf": str(spec_fas),
+        "skip_validate": True,
+    })
+    assert err is True
+    assert "picks_qc" in blocked["error"] and "fas" in blocked["error"]
+
+    # Approve Gate 2 for fas via reviewed elicitation
+    err, rec = _call_tool("opus_record_checkpoint", {
+        "work_dir": str(tmp_path), "gate": "picks_qc", "decision": "approved",
+        "next_phase": "7", "species": "fas",
+    }, reviewer="ZL")
+    assert not err
+    assert rec["species"] == "fas"
+    assert rec["gate_approvals"]["picks_qc"] is True
+
+    class _Proc:
+        def __init__(self, stdout="", stderr="", returncode=0):
+            self.stdout = stdout
+            self.stderr = stderr
+            self.returncode = returncode
+
+    calls = []
+
+    def fake_run(argv, *, cwd=None, env=None, timeout=60):
+        calls.append(argv)
+        if argv[0] == "sbatch":
+            return _Proc(stdout="54321\n")
+        if argv[0] == "squeue":
+            return _Proc(stdout="")  # job finished
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(srv, "_run_cmd", fake_run)
+
+    # Dry run does not invoke sbatch or mutate phases
+    err, dry = _call_tool("opus_submit_phase", {
+        "work_dir": str(tmp_path),
+        "phase": "8b",
+        "script": "train_opuset.slurm",
+        "skill_dir": str(skill),
+        "species": "fas",
+        "species_conf": str(spec_fas),
+        "partition": "gpu",
+        "gres": "gpu:4",
+        "skip_validate": True,
+        "dry_run": True,
+    })
+    assert not err and dry["dry_run"] is True and not calls
+
+    # Real submit records job_id under fas:8b
+    err, sub = _call_tool("opus_submit_phase", {
+        "work_dir": str(tmp_path),
+        "phase": "8b",
+        "script": "train_opuset.slurm",
+        "skill_dir": str(skill),
+        "species": "fas",
+        "species_conf": str(spec_fas),
+        "partition": "gpu",
+        "gres": "gpu:4",
+        "skip_validate": True,
+    })
+    assert not err
+    assert sub["job_id"] == "54321"
+    assert sub["phase"] == "fas:8b"
+    assert (tmp_path / "logs").is_dir()
+
+    # Write a failing .err log for job 54321, then poll_jobs reconciles & diagnoses it
+    (tmp_path / "logs" / "train_54321.err").write_text("CUDA out of memory\n", encoding="utf-8")
+    err, polled = _call_tool("opus_poll_jobs", {"work_dir": str(tmp_path), "species": "fas"})
+    assert not err
+    assert polled["query_succeeded"] is True
+    assert polled["newly_verifying"] == ["fas:8b"]
+    assert polled["diagnostics"]["fas:8b"][0]["matches"][0]["rule_id"] == "cuda_oom"
+
+    # Confirm state on disk reflects verifying + species_gates summary
+    err, st = _call_tool("opus_get_run_state", {"work_dir": str(tmp_path), "species": "fas"})
+    assert not err
+    assert st["state"]["phases"]["fas:8b"]["status"] == "verifying"
+    assert st["species_gates"]["ribo"]["picks_qc"] is True
+    assert st["species_gates"]["fas"]["picks_qc"] is True
+
+
+def test_poll_jobs_does_not_transition_when_squeue_fails(tmp_path, monkeypatch):
+    rs = srv._mod("run_state")
+    with rs.edit_state(tmp_path) as state:
+        rs.set_phase(state, "5", "running", job_ids=["888"])
+
+    class _FailProc:
+        stdout = ""
+        stderr = "slurm_load_jobs error: Unable to contact slurm controller"
+        returncode = 1
+
+    monkeypatch.setattr(srv, "_run_cmd", lambda *a, **kw: _FailProc())
+    err, polled = _call_tool("opus_poll_jobs", {"work_dir": str(tmp_path)})
+    assert not err
+    assert polled["query_succeeded"] is False
+    assert rs.load_state(tmp_path)["phases"]["5"]["status"] == "running"

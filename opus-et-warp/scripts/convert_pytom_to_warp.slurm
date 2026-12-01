@@ -59,7 +59,10 @@ echo "dsdsh: OK"
 echo ""
 
 # Create output directory
-mkdir -p "$TM_WARP_DIR"
+mkdir -p "$TM_WARP_DIR" || exit 1
+# dsdsh writes <series>_norm.star into its current directory for every species.
+scratch=$(mktemp -d "$TM_WARP_DIR/.conversion.XXXXXXXX") || exit 1
+trap 'rmdir "$scratch" 2>/dev/null || true' EXIT
 
 # -----------------------------------------------------------------------------
 # Find and Convert STAR Files
@@ -73,7 +76,8 @@ if [ ! -d "$TM_STAR_DIR" ]; then
     exit 1
 fi
 
-mapfile -t STAR_FILES < <(find "$TM_STAR_DIR" -name "*.star" -type f 2>/dev/null | sort)
+STAR_FILES=()
+while IFS= read -r file; do STAR_FILES+=("$file"); done < <(find "$TM_STAR_DIR" -name "*.star" -type f | sort)
 
 NUM_FILES=${#STAR_FILES[@]}
 
@@ -115,7 +119,7 @@ for star_file in "${STAR_FILES[@]}"; do
             if [[ "$base_name" == "${cand}_"* ]] && [ "${#cand}" -gt "${#best}" ]; then
                 best="$cand"
             fi
-        done < <(find "$TOMOSTAR_DIR" -name '*.tomostar' -type f 2>/dev/null)
+        done < <(find "$TOMOSTAR_DIR" -path "$TOMOSTAR_DIR/excluded" -prune -o -name '*.tomostar' -type f -print 2>/dev/null)
         if [ -n "$best" ]; then
             ts_name="$best"
         else
@@ -126,7 +130,7 @@ for star_file in "${STAR_FILES[@]}"; do
     fi
 
     # dsdsh convert_pytom creates output in current directory as <ts_name>_norm.star
-    expected_output="${ts_name}_norm.star"
+    expected_output="$scratch/${ts_name}_norm.star"
     final_output="${TM_WARP_DIR}/${base_name}_warp.star"
     
     echo "----------------------------------------"
@@ -141,7 +145,8 @@ for star_file in "${STAR_FILES[@]}"; do
         rm "$expected_output"
     fi
     
-    if ! dsdsh convert_pytom "$star_file" "$ts_name"; then
+    input=$(realpath "$star_file") || exit 1
+    if ! (cd "$scratch" && dsdsh convert_pytom "$input" "$ts_name"); then
         echo "  ERROR: convert_pytom failed"
         ((FAILED++))
         echo ""
@@ -150,7 +155,7 @@ for star_file in "${STAR_FILES[@]}"; do
 
     # dsdsh creates output in current directory as <ts_name>_norm.star
     if [ -f "$expected_output" ]; then
-        mv "$expected_output" "$final_output"
+        mv "$expected_output" "$final_output" || exit 1
         echo "  Success: $final_output"
         ((COMPLETED++))
     else

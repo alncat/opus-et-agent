@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import hashlib
 import json
 import math
 import os
+import re
+import shlex
 import socket
 import subprocess
 import uuid
@@ -44,6 +47,7 @@ def _load_module(name: str, path: Path):
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load module {name} from {path}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -72,15 +76,32 @@ def _mod(key: str):
         targets = {
             "run_state": _skill_path("opus-et-conductor", "scripts", "run_state.py"),
             "preflight": _skill_path("opus-et-conductor", "scripts", "preflight.py"),
+            "diagnose_log": _skill_path("opus-et-conductor", "scripts", "diagnose_log.py"),
             "guard_sbatch": PLUGIN_ROOT / "scripts" / "guard_sbatch.py",
         }
         _MOD_CACHE[key] = _load_module(f"_opus_mcp_{key}", targets[key])
     return _MOD_CACHE[key]
 
 
-def _gate_summary(state: dict[str, Any]) -> dict[str, bool]:
+def _run_cmd(argv: list[str], *, cwd: str | Path | None = None, env: dict[str, str] | None = None,
+             timeout: int = 60):
+    """Injectable subprocess wrapper for SLURM commands (`sbatch`, `squeue`)."""
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def _gate_summary(state: dict[str, Any], species: str | None = None) -> dict[str, bool]:
     rs = _mod("run_state")
-    return {gate: bool(rs.gate_approved(state, gate)) for gate, _ in rs.GATES}
+    return {gate: bool(rs.gate_approved(state, gate, species=species)) for gate, _ in rs.GATES}
+
+
+def _all_species_gates(state: dict[str, Any]) -> dict[str, dict[str, bool]]:
+    rs = _mod("run_state")
+    species_list = list((state.get("project") or {}).get("species") or [])
+    for cp in state.get("checkpoints") or []:
+        sp = rs.normalize_species(cp.get("species")) if isinstance(cp, dict) else None
+        if sp and sp not in species_list:
+            species_list.append(sp)
+    return {sp: _gate_summary(state, species=sp) for sp in species_list}
 
 
 # ---------------------------------------------------------------------------
@@ -113,30 +134,43 @@ def _tool_preflight(args: dict[str, Any]) -> dict[str, Any]:
 def _tool_get_run_state(args: dict[str, Any]) -> dict[str, Any]:
     rs = _mod("run_state")
     work_dir = args["work_dir"]
+    species = rs.normalize_species(args.get("species"))
     if args.get("create_if_missing", False):
         state = rs.init_state(work_dir)
     else:
         state = rs.load_state(work_dir)
-    return {
+    out = {
         "state_path": str(rs.state_path(work_dir)),
-        "gate_approvals": _gate_summary(state),
+        "gate_approvals": _gate_summary(state, species=species),
         "state": state,
     }
+    if species is not None:
+        out["species"] = species
+    species_gates = _all_species_gates(state)
+    if species_gates:
+        out["species_gates"] = species_gates
+    return out
 
 
 def _tool_open_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
     rs = _mod("run_state")
     work_dir = args["work_dir"]
+    species = rs.normalize_species(args.get("species"))
+    sp = None if args["gate"] in rs.SHARED_GATES else species
+    key = rs.phase_key(args["next_phase"], sp)
     with rs.edit_state(work_dir) as state:
-        rs.open_checkpoint(state, args["gate"], args["next_phase"])
+        rs.open_checkpoint(state, args["gate"], args["next_phase"], species=sp)
     path = rs.state_path(work_dir)
-    return {
+    out = {
         "state_path": str(path),
         "gate": args["gate"],
-        "phase": str(args["next_phase"]),
-        "status": state["phases"][str(args["next_phase"])]["status"],
-        "gate_approvals": _gate_summary(state),
+        "phase": key,
+        "status": state["phases"][key]["status"],
+        "gate_approvals": _gate_summary(state, species=sp),
     }
+    if sp is not None:
+        out["species"] = sp
+    return out
 
 
 def _tool_record_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
@@ -144,31 +178,39 @@ def _tool_record_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
     work_dir = args["work_dir"]
     if args["decision"] != "pending":
         raise ValueError("A human must confirm this decision")
+    species = rs.normalize_species(args.get("species"))
+    sp = None if args["gate"] in rs.SHARED_GATES else species
     with rs.edit_state(work_dir) as state:
         rs.record_checkpoint(state, args["gate"], "pending", args.get("next_phase"),
-                             **args.get("evidence", {}))
+                             species=sp, **args.get("evidence", {}))
     return _checkpoint_result(args, state)
 
 
 def _checkpoint_result(args, state):
-    path = _mod("run_state").state_path(args["work_dir"])
-    return {
+    rs = _mod("run_state")
+    path = rs.state_path(args["work_dir"])
+    species = rs.normalize_species(args.get("species"))
+    sp = None if args["gate"] in rs.SHARED_GATES else species
+    out = {
         "state_path": str(path),
         "gate": args["gate"],
         "decision": args["decision"],
-        "gate_approvals": _gate_summary(state),
+        "gate_approvals": _gate_summary(state, species=sp),
     }
+    if sp is not None:
+        out["species"] = sp
+    return out
 
 
 def _tool_exclude_tomostar(args: dict[str, Any]) -> dict[str, Any]:
     rs = _mod("run_state")
     work_dir = args["work_dir"]
     with rs.edit_state(work_dir) as state:
-        rs.exclude_tomostar(state, args["ts_name"])
+        rs.exclude_tomostar(state, args["ts_name"], args.get("species"))
     path = rs.state_path(work_dir)
     return {
         "state_path": str(path),
-        "excluded_tomostar": list(state.get("excluded_tomostar", [])),
+        "excluded_tomostar": rs.exclusions(state, args.get("species")),
     }
 
 
@@ -331,6 +373,369 @@ def _tool_check_sbatch(args: dict[str, Any]) -> dict[str, Any]:
     return guard.evaluate_hook(payload)
 
 
+def _tool_diagnose_job(args: dict[str, Any]) -> dict[str, Any]:
+    diag = _mod("diagnose_log")
+    if not any(args.get(k) for k in ("err_path", "out_path", "log_text")) and not (
+        args.get("work_dir") and args.get("job_id")
+    ):
+        raise ValueError("Provide err_path/out_path/log_text or both work_dir and job_id")
+    return diag.diagnose_job(
+        work_dir=args.get("work_dir"),
+        job_id=args.get("job_id"),
+        err_path=args.get("err_path"),
+        out_path=args.get("out_path"),
+        log_text=args.get("log_text"),
+        head_lines=int(args.get("head_lines", 80)),
+        tail_lines=int(args.get("tail_lines", 120)),
+    )
+
+
+def _tool_tm_auto_tune(args):
+    spec = Path(args["spec"]).resolve()
+    original = spec.read_bytes()
+    if args.get("submit"):
+        # The compute job may start long after the caller edits their draft.
+        snapshots = Path(args["work_dir"]).resolve() / "tm_pilots/specs"
+        snapshots.mkdir(parents=True, exist_ok=True)
+        snapshot = snapshots / (hashlib.sha256(original).hexdigest() + ".json")
+        staging = snapshots / uuid.uuid4().hex
+        staging.write_bytes(original)
+        staging.replace(snapshot)
+        spec = snapshot
+    proc = subprocess.run([_sci_python(), str(_skill_path("opus-et-analysis", "scripts", "tm_auto_tune.py")),
+                           "plan", str(spec)], capture_output=True, text=True, timeout=60)
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip())
+    plan = json.loads(proc.stdout)
+    if args.get("submit"):
+        config = json.loads(spec.read_text())
+        plan["submission"] = _tool_submit_phase({
+            "work_dir": args["work_dir"], "script": "tm_pilot.slurm", "phase": "6c",
+            "skill_dir": args.get("skill_dir") or str(_skill_path("opus-et-warp")),
+            "species_conf": str(Path(config["species_conf"]).resolve()),
+            "extra_exports": {"TM_TUNE_SPEC": str(spec), "OPUS_ET_PYTHON": _sci_python(),
+                              "OPUS_TM_TUNER": str(_skill_path("opus-et-analysis", "scripts", "tm_auto_tune.py"))},
+            "request_id": args.get("request_id") or hashlib.sha256(spec.read_bytes()).hexdigest(),
+        })
+    return plan
+
+
+_SAFE_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_sbatch_job_id(stdout: str) -> str:
+    text = (stdout or "").strip()
+    m = re.search(r"Submitted batch job\s+(\d+)", text)
+    if m:
+        return m.group(1)
+    first = text.splitlines()[0].strip() if text else ""
+    m = re.match(r"^(\d+)(?:;.*)?$", first)
+    if m:
+        return m.group(1)
+    raise RuntimeError(f"Could not parse SLURM job ID from sbatch output: {text!r}")
+
+
+def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
+    rs = _mod("run_state")
+    guard = _mod("guard_sbatch")
+    work_dir = Path(args["work_dir"]).resolve()
+    if not work_dir.is_dir():
+        raise FileNotFoundError(f"work_dir does not exist: {work_dir}")
+
+    phase = str(args["phase"])
+    species = rs.normalize_species(args.get("species"))
+    skill_dir = Path(args["skill_dir"]).resolve() if args.get("skill_dir") else _skill_path("opus-et-warp")
+    script_arg = str(args["script"])
+    script_path = Path(script_arg)
+    if not script_path.is_absolute():
+        if (skill_dir / "scripts" / script_arg).is_file():
+            script_path = skill_dir / "scripts" / script_arg
+        else:
+            script_path = (work_dir / script_arg).resolve()
+    if not script_path.is_file():
+        raise FileNotFoundError(f"SLURM script not found: {script_path}")
+
+    conf = Path(args.get("species_conf") or (skill_dir / "species.conf"))
+    if not conf.is_absolute():
+        conf = work_dir / conf
+    declared = guard._parse_single_conf_scalar(conf, "TM_LABEL") if conf.is_file() else None
+    if species and declared != species:
+        raise ValueError("species must match the TM_LABEL in the job species configuration")
+    species = species or declared
+    configured_dir = guard._parse_single_conf_scalar(skill_dir / "pipeline.conf", "WORK_DIR")
+    if configured_dir and (work_dir / configured_dir).resolve() != work_dir:
+        raise ValueError("Requested work_dir differs from the job pipeline.conf")
+    exports = ["ALL", f"SKILL_DIR={skill_dir}"]
+    species_conf = args.get("species_conf")
+    if species_conf:
+        species_conf = str(conf.resolve())
+        exports.append(f"SPECIES_CONF={species_conf}")
+    if species is not None:
+        exports.append(f"TM_LABEL={species}")
+    extra_exports = args.get("extra_exports") or {}
+    for k, v in sorted(extra_exports.items()):
+        if k in ("TM_LABEL", "SPECIES_CONF", "SKILL_DIR"):
+            raise ValueError(f"Use the dedicated setting for {k}")
+        if not isinstance(k, str) or not _SAFE_ENV_KEY_RE.match(k):
+            raise ValueError(f"Invalid export variable name: {k!r}")
+        if not isinstance(v, (str, int, float)) or "," in str(v):
+            raise ValueError(f"Export value for {k} must be a scalar without commas")
+        exports.append(f"{k}={v}")
+
+    argv = ["sbatch", "--parsable"]
+    if args.get("partition"):
+        argv += ["--partition", str(args["partition"])]
+    if args.get("gres"):
+        argv += ["--gres", str(args["gres"])]
+    argv += [f"--export={','.join(exports)}", str(script_path)]
+    command_line = shlex.join(argv)
+
+    joint = script_path.name == "warp_m_refine.slurm"
+    tracked_phase = "tm_pilot" if script_path.name == "tm_pilot.slurm" else phase
+    key = "M" if joint else rs.phase_key(tracked_phase, species)
+    signature = json.dumps([key, argv], separators=(",", ":"))
+    request = args.get("request_id") or hashlib.sha256(signature.encode()).hexdigest()
+    prior = (rs.load_state(work_dir).get("submissions", {}).get(request)
+             if rs.state_path(work_dir).exists() else None)
+    if prior and prior["signature"] != signature:
+        raise ValueError("request_id already used for a different submission")
+    if not prior or args.get("dry_run"):
+        # 1. Always enforce guard_sbatch (demo_replay, ChimeraX local-only, human gates).
+        guard_res = guard.evaluate_hook({
+            "hookEventName": "PreToolUse",
+            "cwd": str(work_dir),
+            "workspacePaths": [str(work_dir)],
+            "toolCall": {
+                "id": "mcp_submit_phase",
+                "name": "run_command",
+                "args": {"CommandLine": command_line},
+            },
+        })
+        if guard_res.get("decision") != "allow":
+            raise RuntimeError(
+                f"sbatch blocked ({guard_res.get('decision')}): {guard_res.get('reason', 'guard rejected submission')}"
+            )
+
+        # 2. Validate phase readiness unless explicitly skipped.
+        validation = None
+        if not args.get("skip_validate", False):
+            val_args: dict[str, Any] = {
+                "phase": phase,
+                "work_dir": str(work_dir),
+                "assume_env": True,
+            }
+            if species_conf:
+                val_args["species_conf"] = str(species_conf)
+            val_args["pipeline_conf"] = str(skill_dir / "pipeline.conf")
+            if args.get("pipeline_conf") and Path(args["pipeline_conf"]).resolve() != skill_dir / "pipeline.conf":
+                raise ValueError("Validate the same pipeline.conf that the submitted script will source")
+            if not species_conf and conf.is_file():
+                val_args["species_conf"] = str(conf)
+            validation = _tool_validate_phase(val_args)
+            if validation["returncode"] != 0:
+                checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
+                failures = [c.get("message", "") for c in (checks or []) if c.get("status") == "fail"]
+                detail = "; ".join(failures[:5]) or validation.get("stderr") or f"validate.sh exited {validation['returncode']}"
+                raise RuntimeError(f"Phase {phase} validation failed: {detail}")
+
+    if args.get("dry_run", False):
+        return {
+            "dry_run": True,
+            "phase": key,
+            "species": species,
+            "argv": argv,
+            "command_line": command_line,
+            "guard": guard_res,
+            "validation": validation,
+        }
+
+    # The durable request precedes the external side effect. A retry only
+    # reconciles an existing intent, even when the scheduler reply was lost.
+    with rs.edit_state(work_dir) as state:
+        submissions = state.setdefault("submissions", {})
+        fresh = request not in submissions
+        if fresh and joint:
+            running = state["phases"].get(key, {}).get("status") == "running"
+            pending = any(entry.get("joint") and not entry.get("job_id") for entry in submissions.values())
+            if running or pending:
+                raise ValueError("A joint M refinement is running or awaiting scheduler confirmation")
+        intent = submissions.setdefault(request, {"signature": signature, "token": uuid.uuid4().hex})
+        if signature != intent["signature"]:
+            raise ValueError("request_id already used for a different submission")
+        token = intent["token"]
+        job_id = intent.get("job_id")
+        if joint:
+            intent["joint"] = True
+        participants = intent.setdefault("participants", sorted(state["project"].get("species", []))) if joint else []
+        if fresh and any(not rs.gate_approved(state, "refine", label) for label in participants):
+            raise ValueError("Joint M requires refine approval for every participating species")
+    argv[2:2] = [f"--comment=opus-{token}", f"--output=logs/opus_{token}_%j.out",
+                 f"--error=logs/opus_{token}_%j.err"]
+    if not fresh and not job_id:
+        query = _run_cmd(["squeue", "--noheader", "-o", "%i|%k"], cwd=work_dir, timeout=30)
+        found = {jid for line in query.stdout.splitlines() for jid, sep, comment in [line.partition("|")]
+                 if sep and comment.strip() == "opus-" + token and jid.isdigit()} if not query.returncode else set()
+        for log in (work_dir / "logs").glob(f"opus_{token}_*.*"):
+            match = re.fullmatch(rf"opus_{token}_(\d+)\.(?:err|out)", log.name)
+            if match:
+                found.add(match[1])
+        if len(found) != 1:
+            raise RuntimeError(f"Unconfirmed submission {request} (opus-{token}); inspect scheduler/logs before retrying")
+        job_id = found.pop()
+    # 3. Ensure logs/ exists and submit.
+    (work_dir / "logs").mkdir(parents=True, exist_ok=True)
+    if fresh:
+        proc = _run_cmd(argv, cwd=work_dir, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f"sbatch exited {proc.returncode}")
+        job_id = _parse_sbatch_job_id(proc.stdout)
+
+    # 4. Atomically record job_id in .opus_run_state.json.
+    with rs.edit_state(work_dir) as state:
+        if not state["submissions"][request].get("job_id"):
+            state["submissions"][request]["job_id"] = job_id
+            existing = state["phases"].get(key) or {}
+            prior_ids = rs.phase_job_ids(existing) if existing.get("status") == "running" else []
+            job_ids = prior_ids + ([job_id] if job_id not in prior_ids else [])
+            rs.set_phase(
+                state,
+                key if joint else tracked_phase,
+                "running",
+                species=None if joint else species,
+                job_ids=job_ids,
+                script=script_path.name,
+                **({"participants": participants} if joint else {}),
+            )
+
+    out: dict[str, Any] = {
+        "job_id": job_id,
+        "phase": key,
+        "script": script_path.name,
+        "argv": argv,
+        "state_path": str(rs.state_path(work_dir)),
+    }
+    if species is not None:
+        out["species"] = species
+    return out
+
+
+def _parse_squeue_rows(stdout: str) -> tuple[set[str], list[dict[str, str]]]:
+    rs = _mod("run_state")
+    jobs: list[dict[str, str]] = []
+    id_lines: list[str] = []
+    for raw in (stdout or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split("|")
+        jid = parts[0].strip()
+        if not jid:
+            continue
+        id_lines.append(jid)
+        jobs.append({
+            "job_id": jid,
+            "base_id": jid.split("_", 1)[0],
+            "state": parts[1].strip() if len(parts) > 1 else "",
+            "name": parts[2].strip() if len(parts) > 2 else "",
+            "elapsed": parts[3].strip() if len(parts) > 3 else "",
+        })
+    return rs.parse_squeue_ids("\n".join(id_lines)), jobs
+
+
+def _tool_poll_jobs(args: dict[str, Any]) -> dict[str, Any]:
+    rs = _mod("run_state")
+    diag = _mod("diagnose_log")
+    work_dir = Path(args["work_dir"]).resolve()
+    species_filter = rs.normalize_species(args.get("species"))
+    diagnose_finished = bool(args.get("diagnose_finished", True))
+
+    def in_scope(entry):
+        return (species_filter is None or entry.get("species") == species_filter
+                or species_filter in entry.get("participants", []))
+
+    snapshot = rs.load_state(work_dir)["phases"] if rs.state_path(work_dir).exists() else {}
+    try:
+        proc = _run_cmd(["squeue", "--noheader", "-o", "%i|%T|%j|%M"], cwd=work_dir, timeout=30)
+        query_succeeded = proc.returncode == 0
+        stderr = (proc.stderr or "").strip()
+        stdout = proc.stdout or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        query_succeeded = False
+        stderr = str(exc)
+        stdout = ""
+
+    if not query_succeeded:
+        state = rs.load_state(work_dir)
+        running_phases = {
+            k: v for k, v in (state.get("phases") or {}).items()
+            if isinstance(v, dict) and v.get("status") == "running"
+            and in_scope(v)
+        }
+        return {
+            "query_succeeded": False,
+            "error": stderr or "squeue query failed",
+            "active_jobs": [],
+            "running_phases": running_phases,
+            "newly_verifying": [],
+            "diagnostics": {},
+            "state_path": str(rs.state_path(work_dir)),
+        }
+
+    active_ids, active_jobs = _parse_squeue_rows(stdout)
+    newly_verifying: list[str] = []
+    with rs.edit_state(work_dir) as state:
+        before_running = {
+            k for k, v in (state.get("phases") or {}).items()
+            if isinstance(v, dict) and v.get("status") == "running"
+        }
+        observed = {k: state["phases"][k] for k in before_running
+                    if snapshot.get(k) == state["phases"][k]
+                    and in_scope(state["phases"][k])}
+        rs.reconcile_jobs({"phases": observed}, active_ids, query_succeeded=True)
+        for key in sorted(before_running):
+            entry = (state.get("phases") or {}).get(key) or {}
+            if entry.get("status") == "verifying":
+                newly_verifying.append(key)
+
+    phases = state.get("phases") or {}
+    if species_filter is not None:
+        newly_verifying = [
+            k for k in newly_verifying
+            if in_scope(phases.get(k) or {})
+        ]
+    running_phases = {
+        k: v for k, v in phases.items()
+        if isinstance(v, dict) and v.get("status") == "running"
+        and in_scope(v)
+    }
+
+    diagnostics: dict[str, list[dict[str, Any]]] = {}
+    if diagnose_finished:
+        inspect_keys = list(newly_verifying) + [
+            k for k, v in phases.items()
+            if isinstance(v, dict) and v.get("status") == "failed" and k not in newly_verifying
+            and in_scope(v)
+        ]
+        for key in inspect_keys:
+            entry = phases.get(key) or {}
+            per_job = []
+            for jid in rs.phase_job_ids(entry):
+                report = diag.diagnose_job(work_dir=work_dir, job_id=jid)
+                if report["files_inspected"] or report["status"] != "clean":
+                    per_job.append(report)
+            if per_job:
+                diagnostics[key] = per_job
+
+    return {
+        "query_succeeded": True,
+        "active_jobs": active_jobs,
+        "running_phases": running_phases,
+        "newly_verifying": newly_verifying,
+        "diagnostics": diagnostics,
+        "state_path": str(rs.state_path(work_dir)),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tool registry (MCP schemas + dispatch)
 # ---------------------------------------------------------------------------
@@ -355,12 +760,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "opus_get_run_state",
-        "description": "Read .opus_run_state.json and summarize gate approvals (Gates 0-4 + tm_params).",
+        "description": "Read .opus_run_state.json and summarize gate approvals (Gates 0-4 + tm_params), optionally scoped to one species.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "work_dir": {"type": "string", "description": "Run directory containing .opus_run_state.json."},
                 "create_if_missing": {"type": "boolean", "default": False},
+                "species": {"type": "string", "description": "Optional species label (e.g. 'ribo', 'fas') for species-scoped gate approvals."},
             },
             "required": ["work_dir"],
             "additionalProperties": False,
@@ -375,6 +781,7 @@ TOOLS: list[dict[str, Any]] = [
                 "work_dir": {"type": "string"},
                 "gate": {"type": "string", "enum": GATE_ENUM},
                 "next_phase": {"type": "string", "description": "Phase id parked at this gate (e.g. '1', '6', '7', '8c', 'M')."},
+                "species": {"type": "string", "description": "Optional species label for species-scoped gates (tm_params, picks_qc, state_selection, refine)."},
             },
             "required": ["work_dir", "gate", "next_phase"],
             "additionalProperties": False,
@@ -390,6 +797,7 @@ TOOLS: list[dict[str, Any]] = [
                 "gate": {"type": "string", "enum": GATE_ENUM},
                 "decision": {"type": "string", "enum": ["approved", "rejected", "pending"]},
                 "next_phase": {"type": "string", "description": "Optional next phase id to move to 'ready' (approved) or 'checkpoint'."},
+                "species": {"type": "string", "description": "Optional species label for species-scoped gates (tm_params, picks_qc, state_selection, refine)."},
                 "evidence": {"type": "object", "description": "Optional key-value metadata to attach to the checkpoint record."},
             },
             "required": ["work_dir", "gate", "decision"],
@@ -403,6 +811,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "work_dir": {"type": "string"},
+                "species": {"type": "string", "description": "Limit this exclusion to this species at export."},
                 "ts_name": {"type": "string", "description": "Tilt-series identifier to exclude (e.g. 'TS_026.tomostar')."},
             },
             "required": ["work_dir", "ts_name"],
@@ -520,6 +929,69 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "opus_diagnose_job",
+        "description": "Deterministically diagnose SLURM job .err (HEAD + TAIL) and .out logs against the OPUS-ET failure catalog.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "work_dir": {"type": "string", "description": "Run directory containing logs/."},
+                "job_id": {"type": "string", "description": "SLURM job ID to locate logs/*_<job_id>.{err,out}."},
+                "err_path": {"type": "string", "description": "Optional explicit .err log path."},
+                "out_path": {"type": "string", "description": "Optional explicit .out log path."},
+                "log_text": {"type": "string", "description": "Optional inline log snippet to diagnose."},
+                "head_lines": {"type": "integer", "default": 80},
+                "tail_lines": {"type": "integer", "default": 120},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "opus_submit_phase",
+        "description": "Enforce guard_sbatch + validate.sh, submit a pipeline SLURM script with sbatch, and atomically record its job_id in .opus_run_state.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "work_dir": {"type": "string", "description": "Project directory containing .opus_run_state.json."},
+                "phase": {"type": "string", "description": "Phase id (e.g. '1', '3.5', '6a', '7', '8b', 'M')."},
+                "script": {"type": "string", "description": "SLURM script basename (e.g. 'warp_ts_ctf.slurm') or path."},
+                "skill_dir": {"type": "string", "description": "Optional absolute opus-et-warp directory (defaults to plugin skill)."},
+                "species": {"type": "string", "description": "Optional species label (e.g. 'ribo', 'fas') for multi-species tracking."},
+                "species_conf": {"type": "string", "description": "Optional path to species_<label>.conf passed via SPECIES_CONF."},
+                "pipeline_conf": {"type": "string", "description": "Optional path to pipeline.conf for pre-submit validation."},
+                "partition": {"type": "string", "description": "Optional SLURM --partition override."},
+                "gres": {"type": "string", "description": "Optional SLURM --gres override (e.g. 'gpu:4')."},
+                "extra_exports": {"type": "object", "description": "Optional extra key=value --export overrides (e.g. FIXED_SUBSET_LABEL)."},
+                "request_id": {"type": "string", "description": "Stable logical submission ID. Reuse on retry; use a new ID for an intentional new run."},
+                "skip_validate": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["work_dir", "phase", "script"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "opus_tm_auto_tune",
+        "description": "Plan a single-tomogram parameter sweep, or explicitly submit it to SLURM.",
+        "inputSchema": {"type": "object", "properties": {
+            "work_dir": {"type": "string"}, "spec": {"type": "string"}, "skill_dir": {"type": "string"},
+            "submit": {"type": "boolean", "default": False}, "request_id": {"type": "string"}},
+            "required": ["work_dir", "spec"], "additionalProperties": False}
+    },
+    {
+        "name": "opus_poll_jobs",
+        "description": "Query squeue, reconcile finished running phases to 'verifying' in .opus_run_state.json, and automatically diagnose logs of finished/failed jobs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "work_dir": {"type": "string", "description": "Project directory containing .opus_run_state.json."},
+                "species": {"type": "string", "description": "Optional species label filter for reported phases."},
+                "diagnose_finished": {"type": "boolean", "default": True},
+            },
+            "required": ["work_dir"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 HANDLERS = {
@@ -534,6 +1006,10 @@ HANDLERS = {
     "opus_gen_gallery_cxc": _tool_gen_gallery_cxc,
     "opus_gen_artiax_scene": _tool_gen_artiax_scene,
     "opus_check_sbatch": _tool_check_sbatch,
+    "opus_diagnose_job": _tool_diagnose_job,
+    "opus_submit_phase": _tool_submit_phase,
+    "opus_poll_jobs": _tool_poll_jobs,
+    "opus_tm_auto_tune": _tool_tm_auto_tune,
 }
 
 
@@ -542,7 +1018,8 @@ HANDLERS = {
 # ---------------------------------------------------------------------------
 
 CLUSTER_TOOLS = {"opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
-                 "opus_record_checkpoint", "opus_exclude_tomostar", "opus_validate_phase"}
+                 "opus_record_checkpoint", "opus_exclude_tomostar", "opus_validate_phase",
+                 "opus_diagnose_job", "opus_submit_phase", "opus_poll_jobs", "opus_tm_auto_tune"}
 DESKTOP_TOOLS = {"opus_gen_gallery_cxc", "opus_gen_artiax_scene"}
 for tool in TOOLS:
     tool["inputSchema"]["properties"]["expected_host"] = {
@@ -673,20 +1150,23 @@ class Session:
         work_dir = Path(args["work_dir"]).resolve()
         state = rs.load_state(work_dir) if rs.state_path(work_dir).exists() else rs.new_state(work_dir)
         rs._check_project(state, work_dir)
+        species = None if args["gate"] in rs.SHARED_GATES else rs.normalize_species(args.get("species"))
         if not self.can_elicit:
+            sp_flag = f" --species {species}" if species else ""
             raise ValueError("This client cannot request human confirmation. Open the checkpoint and "
-                             "have the scientist run run_state.py confirm WORK_DIR GATE in a terminal.")
-        latest = next((c for c in reversed(state["checkpoints"]) if c.get("gate") == args["gate"]), {})
+                             f"have the scientist run run_state.py confirm WORK_DIR GATE{sp_flag} in a terminal.")
+        latest = next((c for c in reversed(state["checkpoints"])
+                       if rs._checkpoint_matches(c, args["gate"], species)), {})
         if latest.get("decision") == "pending":
             args = dict(args)
             if "next_phase" not in args and "phase" in latest:
                 args["next_phase"] = latest["phase"]
             prior_evidence = {k: v for k, v in latest.items()
-                              if k not in ("gate", "decision", "phase", "confirmation")}
+                              if k not in ("gate", "decision", "phase", "species", "confirmation")}
             args["evidence"] = dict(prior_evidence, **args.get("evidence", {}))
         key = "gate-" + uuid.uuid4().hex
-        self.pending[key] = (req_id, args, rs.gate_generation(state, args["gate"]))
-        detail = {k: args[k] for k in ("gate", "decision", "next_phase", "evidence") if k in args}
+        self.pending[key] = (req_id, args, rs.gate_generation(state, args["gate"], species))
+        detail = {k: args[k] for k in ("gate", "species", "decision", "next_phase", "evidence") if k in args}
         return {"jsonrpc": "2.0", "id": key, "method": "elicitation/create", "params": {
             "message": f"Record this scientific decision on {HOST} for {work_dir}?\n" + json.dumps(detail, indent=2),
             "requestedSchema": {"type": "object", "properties": {
@@ -706,9 +1186,12 @@ class Session:
             reviewer = content.get("reviewer") if isinstance(content, dict) else None
             if not isinstance(reviewer, str) or not reviewer.strip():
                 raise ValueError("Missing reviewer in confirmation")
-            state = _mod("run_state").confirm_gate(
+            rs = _mod("run_state")
+            species = None if args["gate"] in rs.SHARED_GATES else rs.normalize_species(args.get("species"))
+            state = rs.confirm_gate(
                 args["work_dir"], args["gate"], args["decision"], args.get("next_phase"),
-                args.get("evidence", {}), generation, reviewer.strip(), "mcp_elicitation")
+                args.get("evidence", {}), generation, reviewer.strip(), "mcp_elicitation",
+                species=species)
             return _tool_result(req_id, _checkpoint_result(args, state))
         except Exception as exc:
             return _tool_result(req_id, {"error": str(exc)}, error=True)
