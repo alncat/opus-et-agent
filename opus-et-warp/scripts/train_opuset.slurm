@@ -339,7 +339,8 @@ echo "============================================================"
 if [ $EXIT_CODE -eq 0 ]; then
     echo "Training Complete"
 else
-    echo "Training Failed (exit code: $EXIT_CODE)"
+    echo "Training Failed (exit code: $EXIT_CODE)" >&2
+    exit "$EXIT_CODE"
 fi
 echo "============================================================"
 echo "End time: $(date)"

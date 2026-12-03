@@ -63,30 +63,44 @@ for tomostar in "$TOMOSTAR_DIR"/*.tomostar; do
         FAILED+=("$ts")
         continue
     fi
+    failed=0
     python "${SCRIPT_DIR}/scripts/geometry_qc.py" --ali "$ali" --warp "$rec" \
         --tomostar "$tomostar" --frame-settings "${FRAMESERIES_DIR}.settings" \
-        --out-prefix "$QC_DIR/$ts" || FAILED+=("$ts")
+        --out-prefix "$QC_DIR/$ts" || failed=1
+    [ -s "$QC_DIR/${ts}_geometry.json" ] || failed=1
     if [ ! -s "$QC_DIR/${ts}_geometry.png" ]; then
         echo "$ts: MISSING geometry preview PNG"
-        FAILED+=("$ts")
+        failed=1
     fi
+    if [ "$failed" = 1 ]; then FAILED+=("$ts"); fi
 done
 
 # One row per tilt series for the Gate 1 review.
-python - "$QC_DIR" "${SERIES[@]}" > "$METRICS.tmp" <<'PY'
+python - "$QC_DIR" "$N" "${SERIES[@]}" "${FAILED[@]}" > "$METRICS.tmp" <<'PY'
 import json, pathlib, sys
-print('TS\tverdict\twarp_scale\twarp_r\tz_direct_r\tz_mirrored_r\ttilt0_scale\ttilt0_r\tproblems')
-for ts in sorted(sys.argv[2:]):
-    f = pathlib.Path(sys.argv[1]) / (ts + '_geometry.json')
-    if not f.exists():
-        print(ts + '\tFAIL\t\t\t\t\t\t\tQC did not complete')
+qc_dir = pathlib.Path(sys.argv[1])
+end = 3 + int(sys.argv[2])
+failed = set(sys.argv[end:])
+print('TS\tverdict\twarp_scale\twarp_r\tz_direct_r\tz_mirrored_r\ttilt0_scale\ttilt0_r\tproblems\tnumeric_verdict')
+for ts in sorted(sys.argv[3:end]):
+    f = qc_dir / (ts + '_geometry.json')
+    if not f.is_file() or not f.stat().st_size:
+        print(ts + '\tFAIL\t\t\t\t\t\t\tQC did not complete\t')
         continue
     r = json.loads(f.read_text())
     v, z, t = r['warp_vs_aretomo'], r.get('z_mirror') or {}, r.get('tilt0_vs_aretomo') or {}
     fmt = lambda x: '' if x is None else '{:.3f}'.format(x)
-    print('\t'.join([r['tilt_series'], 'pass' if r['pass'] else 'FAIL', fmt(v['scale']), fmt(v['r']),
+    numeric = 'pass' if r['pass'] else 'FAIL'
+    problems = list(r['problems'])
+    preview = qc_dir / (ts + '_geometry.png')
+    if not preview.is_file() or not preview.stat().st_size:
+        problems.append('Missing or empty geometry preview PNG')
+    if ts in failed and not problems:
+        problems.append('QC did not complete')
+    verdict = 'FAIL' if ts in failed or problems else numeric
+    print('\t'.join([ts, verdict, fmt(v['scale']), fmt(v['r']),
                      fmt(z.get('r_direct')), fmt(z.get('r_z_mirrored')), fmt(t.get('scale')),
-                     fmt(t.get('r')), '; '.join(r['problems'])]))
+                     fmt(t.get('r')), '; '.join(problems), numeric]))
 PY
 if [ "$?" -ne 0 ]; then
     rm -f "$METRICS.tmp"

@@ -254,3 +254,67 @@ def test_fixed_mode_records_only_fresh_successful_map(tmp_path, fresh):
         assert Path(json.loads(receipt.read_text())['star']) == star
         assert (out / 'tmp0.mrc').read_bytes() == b'trained\n'
     assert not (out / '.fixed-training.lock').exists()
+
+
+@pytest.mark.parametrize("status", [0, 37])
+def test_training_propagates_torchrun_status(tmp_path, status):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    executable(bindir / "nvidia-smi", "#!/bin/sh\nexit 0\n")
+    executable(bindir / "dsd", "#!/bin/sh\nexit 0\n")
+    executable(bindir / "torchrun", f"#!/bin/sh\nexit {status}\n")
+    for name in ("p.star", "p_pose.pkl", "mask.mrc"):
+        (tmp_path / name).touch()
+    values = dict(WORK_DIR=tmp_path, OUTPUT_DIR="out", EXPORT_STAR=tmp_path / "p.star",
+                  DATADIR=tmp_path, OUTPUT_ANGPIX=2, TRAINING_MASK_MRC=tmp_path / "mask.mrc",
+                  TILT_RANGE=60, TILT_STEP=3)
+    proc = run_script(tmp_path, "train_opuset.slurm", values)
+    assert proc.returncode == status, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("fail_stage,pc_count,expected", [
+    ("analyze", 3, 41), ("kmeans", 3, 42), ("pc", 3, 43), ("pc", 0, 0), ("none", 3, 0),
+])
+def test_analysis_propagates_requested_stage_failure(tmp_path, fail_stage, pc_count, expected):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    executable(bindir / "nvidia-smi", "#!/bin/sh\nexit 0\n")
+    executable(bindir / "dsdsh", """#!/bin/sh
+case "$1:$4:$FAIL_STAGE" in
+    analyze:*:analyze) exit 41 ;;
+    eval_vol:kmeans:kmeans) exit 42 ;;
+    eval_vol:pc:pc) exit 43 ;;
+esac
+""")
+    for name in ("z.0.pkl", "weights.0.pkl", "config.pkl"):
+        (tmp_path / name).touch()
+    proc = run_script(tmp_path, "analyze_opuset.slurm",
+                      dict(WORK_DIR=tmp_path, OUTPUT_DIR=tmp_path, ANALYZE_EPOCH=0,
+                           ANALYZE_APIX=4, ANALYZE_PC_NUM=pc_count), {"FAIL_STAGE": fail_stage})
+    assert proc.returncode == expected, proc.stdout + proc.stderr
+    assert ("OPUS-ET Analysis Complete" in proc.stdout) == (expected == 0)
+
+
+def test_geometry_writer_fails_series_with_passing_numbers_but_no_preview(tmp_path):
+    import csv
+    tools = tmp_path / "test_tools"
+    tools.mkdir()
+    # The numeric worker succeeds. Leave out the PNG, and run the real summary writer.
+    executable(tools / "python", f"""#!/bin/bash
+if [[ $1 == - ]]; then exec {shlex.quote(sys.executable)} "$@"; fi
+echo '{{"tilt_series":"A","pass":true,"problems":[],"warp_vs_aretomo":{{"scale":1,"r":0.8}}}}' > "${{!#}}_geometry.json"
+""")
+    for rel in ("tomostar/A.tomostar", "tiltstack/A/A_ali.mrc", "warp/reconstruction/A_4.00Apx.mrc"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True)
+        path.touch()
+    proc = run_script(tmp_path, "warp_geometry_qc.slurm",
+                      dict(WORK_DIR=tmp_path, TOMOSTAR_DIR=tmp_path / "tomostar",
+                           TILTSTACK_DIR=tmp_path / "tiltstack", PROCESSING_DIR=tmp_path / "warp",
+                           FRAMESERIES_DIR=tmp_path / "frames", ALIGN_ANGPIX=4),
+                      {"PATH": str(tools) + os.pathsep + os.environ["PATH"]})
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    with (tmp_path / "gate1_qc/geometry_metrics.tsv").open() as summary:
+        row, = csv.DictReader(summary, delimiter="\t")
+    assert row["verdict"] == "FAIL" and row["numeric_verdict"] == "pass"
+    assert "preview" in row["problems"]

@@ -199,6 +199,30 @@ Preflight, project state, checkpoint decisions and validation belong to the clus
 
 For a checkpoint decision, the server asks the scientist through the MCP client's confirmation form. The record includes the supplied reviewer name, decision time and confirmation channel. Clients without form support can open the checkpoint. The scientist then runs `python3 /path/to/opus-et-conductor/scripts/run_state.py confirm "$WORK_DIR" <gate>` in an interactive terminal on the project host.
 
+### Inspect geometry and picks through MCP
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `opus_check_geometry` | `{"work_dir":"/project/run"}` | Reads the recorded Phase 5c summary on the cluster. Each row includes the scale, correlations, recorded verdict, problems and available preview path. |
+| `opus_evaluate_picks` | `{"work_dir":"/project/run","candidate":"ribo_scored.star","reference":"reference.star","tomo":"tomo6","radius_A":80}` | Scores existing picks and returns candidate and reference counts plus precision, recall and F1 at the best observed threshold. Choose the match radius for your target. |
+
+Geometry reads report the last recorded measurements. A series with a missing or empty result JSON or preview PNG appears in `failed_series`. Its numerical verdict is reported separately. Use phase validation to check freshness and coverage before approving Gate 1. To recompute, pass `"action":"submit"` to `opus_check_geometry` and poll the returned job ID. Use a fresh `request_id` for a new run and reuse it on retry.
+
+Pick evaluation runs on the host holding the STAR files. If a STAR lacks `rlnPixelSize`, supply its pixel size in Å with `coords_angpix` or `ref_angpix`. The best-F1 threshold describes agreement with the supplied reference set.
+
+### Training and analysis through MCP
+
+After picks QC approval, the cluster MCP connection accepts these tool calls. The examples preview each job.
+
+| Tool | Example arguments |
+| --- | --- |
+| `opus_train` | `{"work_dir":"/project/run","species":"ribo","epochs":20,"dry_run":true}` |
+| `opus_analyze` | `{"work_dir":"/project/run","species":"ribo","epoch":19,"clusters":20,"dry_run":true}` |
+
+Omit `dry_run` to submit. Each tool returns a SLURM job ID. Use `opus_poll_jobs` to monitor it and verify the outputs after it leaves the queue. Run analysis after training has written the config, latent vectors and weights for the chosen epoch. The tools record training and analysis separately for each species.
+
+Use `skill_dir` to select the configured WARP skill directory. The tools look there for `species_<label>.conf`, then `species.conf`, and check the label. Pass `species_conf` to select another file. Reuse the same arguments and request ID on retry. Use a new request ID for an intentional repeat. [Configuration](opus-et-warp/references/configuration.md)
+
 ### Start a run
 
 Open your agent client in the working directory and give the conductor the dataset location.

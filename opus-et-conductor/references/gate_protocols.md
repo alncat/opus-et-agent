@@ -32,6 +32,7 @@ Do not record approval from QC metrics alone. Gates 0/1/TM/2/3/4 use
   (`bad_tilts`, `low_signal_tilts`, `max_drift_A`). AreTomo's shift track alone cannot
   tell a stage jump from a lost track. A failing tilt is excluded or realigned; a
   failing series with many bad tilts is realigned or excluded like any other TS.
+- Read existing per-series metrics and preview paths with `opus_check_geometry(work_dir)`. Pass `action="submit"` to recompute them. Check Phase 5c freshness and coverage before sign-off.
 - **Required geometry check** (Phase 5c, `opus-et-warp/scripts/warp_geometry_qc.slurm`):
   for every TS, compares the raw 0° tilt, the AreTomo `_ali.mrc` (the TM volume) and
   the WARP reconstruction in physical units and fails on a scale error, poor agreement
@@ -95,7 +96,7 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
 
 ## Gate 2 — Picks QC (after Phase 6)
 - Prepare: per-TS template-match score counts; a suggested `MIN_SCORE`.
-  - Numeric: `opus-et-analysis/scripts/tm_eval_agreement.py` scores picks vs a
+  - Numeric: `opus_evaluate_picks` takes candidate and reference STAR paths and an explicit `radius_A`. Its underlying script `opus-et-analysis/scripts/tm_eval_agreement.py` scores picks vs a
     reference (precision/recall/F1, best-F1 threshold per TS).
   - Visual: `opus-et-visualize/scripts/tm_picks_overlay.py` renders tomogram
     z-slabs (~1-particle thick) with picks overlaid — two PNG sets per slab,

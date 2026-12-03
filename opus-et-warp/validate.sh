@@ -20,6 +20,7 @@ PHASE=""
 SPECIES_CONF="${SPECIES_CONF:-$SCRIPT_DIR/species.conf}"
 DRY_RUN=0
 CONFIG_ONLY=0
+BEFORE_SUBMIT=0
 
 # --- parse args ---
 JSON_MODE=0
@@ -27,6 +28,7 @@ ASSUME_ENV=0            # --assume-env: skip env/tool existence checks (prefligh
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --phase) PHASE="$2"; shift 2 ;;
+        --before-submit) BEFORE_SUBMIT=1; shift ;;
         --species) SPECIES_CONF="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --config-only) CONFIG_ONLY=1; DRY_RUN=1; ASSUME_ENV=1; shift ;;
@@ -873,7 +875,20 @@ sys.exit(0 if valid else 1)
         if [ "$PROGRESS_TTY" -eq 1 ] && [ "$ts_cmp_count" -gt 0 ]; then
             progress_clear
         fi
-        if [ "$ts_total" -gt 0 ] && [ "$phase3_ok" -eq "$ts_total" ] && [ "$phase5_ok" -eq "$ts_total" ]; then
+        if [[ "$BEFORE_SUBMIT" == 1 && "$PHASE" == 5c ]]; then
+            # This job produces the report. Check the inputs it will actually open.
+            rec_tag=$(awk -v px="$ALIGN_ANGPIX" 'BEGIN {printf "%.2f", px}')
+            [ "$ts_total" -gt 0 ] || fail "Phase 5c geometry QC has no active tomostars"
+            [ -f "${FRAMESERIES_DIR}.settings" ] || fail "Missing frame settings: ${FRAMESERIES_DIR}.settings"
+            for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
+                [ -f "$ts_file" ] || continue
+                ts_name=$(basename "$ts_file" .tomostar)
+                for vol in "$TILTSTACK_DIR/$ts_name/${ts_name}_ali.mrc" "$PROCESSING_DIR/reconstruction/${ts_name}_${rec_tag}Apx.mrc"; do
+                    [ -f "$vol" ] || fail "Phase 5c geometry QC missing input: $vol"
+                done
+            done
+            info "Phase 5c geometry QC will generate a new report"
+        elif [ "$ts_total" -gt 0 ] && [ "$phase3_ok" -eq "$ts_total" ] && [ "$phase5_ok" -eq "$ts_total" ]; then
             echo ""
             # Phase 5c: matching dimensions/headers are not enough (2026-09: WARP
             # showed a 2x-magnified central half); the image geometry QC decides.

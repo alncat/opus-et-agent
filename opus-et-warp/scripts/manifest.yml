@@ -603,6 +603,23 @@ phases:
       - opuset/${TM_LABEL}/z${ZDIM}/weights.*.pkl
       - opuset/${TM_LABEL}/z${ZDIM}/config.pkl
 
+  analysis:
+    description: "Analyze a trained latent space and generate maps for Gate 3"
+    requires_species: true
+    scripts:
+      - analyze_opuset.slurm
+    required_vars:
+      - WORK_DIR
+      - TM_LABEL
+      - OUTPUT_DIR
+      - OPUSET_ENV
+    required_tools:
+      - dsdsh
+    required_conda:
+      - OPUSET_ENV
+    outputs:
+      - ${OUTPUT_DIR}/analyze.<epoch>/kmeans<k>/
+
   8c:
     description: "OPUS-ET fixed-mode averaging (half-maps)"
     requires_species: true

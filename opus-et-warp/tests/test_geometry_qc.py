@@ -250,15 +250,17 @@ def test_validator_rejects_missing_and_stale_geometry_qc(tmp_path):
         'ANGPIX=1.1845', 'BINNING_FACTOR=8', 'CTF_VOLTAGE=200',
         'OPUSET_ENV=qc']))
 
-    def geometry_checks():
+    def geometry_checks(*flags):
         proc = subprocess.run(['bash', str(SCRIPT.parents[1] / 'validate.sh'), '--json',
-                               '--phase', '5c', '--assume-env'], capture_output=True, text=True,
+                               '--phase', '5c', '--assume-env', *flags], capture_output=True, text=True,
                               env={**os.environ, 'PIPELINE_CONF': str(config)})
         assert proc.stdout, proc.stderr
         return [c for c in json.loads(proc.stdout)['checks']
                 if 'Phase 5c geometry QC' in c['message']]
 
     assert any(c['status'] == 'fail' for c in geometry_checks())
+    before = geometry_checks('--before-submit')
+    assert before and not any(c['status'] == 'fail' for c in before)
     result = qc_dir / (ts + '_geometry.json')
     result.write_text(json.dumps({'pass': True, 'warp': str(rec), 'ali': str(ali)}))
     (qc_dir / (ts + '_geometry.png')).write_bytes(b'png')

@@ -66,6 +66,9 @@ def read_star_coords(path, tomo=None, score_col=None, angpix=None, require_score
     else:
         raise ValueError(f"{path}: no rlnPixelSize column; pass angpix")
 
+    if not np.all(np.isfinite(pix) & (pix > 0)):
+        raise ValueError(f"{path}: pixel size must be finite and positive in angstroms per pixel")
+
     out = pd.DataFrame({
         "tomo": df["_tomo"].to_numpy(),
         "x_A": df["rlnCoordinateX"].to_numpy(float) * pix,

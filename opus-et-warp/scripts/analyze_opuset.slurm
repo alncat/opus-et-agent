@@ -44,9 +44,9 @@ source "$SPECIES_CONF" 2>/dev/null || { echo "ERROR: $SPECIES_CONF not found. Se
 [ -n "${OUTPUT_DIR_OVERRIDE:-}" ] && OUTPUT_DIR="$OUTPUT_DIR_OVERRIDE"
 
 # Script-specific parameters (override via --export at sbatch time)
-ANALYZE_EPOCH="${ANALYZE_EPOCH:-}"       # blank = auto-detect the latest z.N.pkl
+ANALYZE_EPOCH="${ANALYZE_EPOCH_OVERRIDE:-${ANALYZE_EPOCH:-}}"       # blank = auto-detect the latest z.N.pkl
 ANALYZE_NUMPC="${ANALYZE_NUMPC:-8}"      # PCA components; must be <= zdim
-ANALYZE_NUMK="${ANALYZE_NUMK:-20}"       # k-means clusters
+ANALYZE_NUMK="${ANALYZE_NUMK_OVERRIDE:-${ANALYZE_NUMK:-20}}"       # k-means clusters
 ANALYZE_PC_NUM="${ANALYZE_PC_NUM:-3}"    # PCs to reconstruct volumes for (0 = skip PC volumes)
 ANALYZE_APIX="${ANALYZE_APIX:-}"         # blank = read original_Apix from config.pkl
 
@@ -136,11 +136,11 @@ echo ""
 echo "============================================================"
 echo "Step 1: dsdsh analyze"
 echo "============================================================"
-dsdsh analyze "$RESDIR" "$ANALYZE_EPOCH" "$ANALYZE_NUMPC" "$ANALYZE_NUMK"
-if [ $? -ne 0 ]; then
-    echo "ERROR: dsdsh analyze failed"
-    exit 1
-fi
+dsdsh analyze "$RESDIR" "$ANALYZE_EPOCH" "$ANALYZE_NUMPC" "$ANALYZE_NUMK" || {
+    status=$?
+    echo "ERROR: dsdsh analyze failed (exit $status)" >&2
+    exit "$status"
+}
 
 ANALYZE_DIR="$RESDIR/analyze.${ANALYZE_EPOCH}"
 echo "Analysis output: $ANALYZE_DIR"
@@ -152,10 +152,11 @@ echo ""
 echo "============================================================"
 echo "Step 2: dsdsh eval_vol kmeans ($ANALYZE_NUMK centers)"
 echo "============================================================"
-dsdsh eval_vol "$RESDIR" "$ANALYZE_EPOCH" kmeans "$ANALYZE_NUMK" "$ANALYZE_APIX"
-if [ $? -ne 0 ]; then
-    echo "WARNING: dsdsh eval_vol kmeans returned non-zero (exit $?)"
-fi
+dsdsh eval_vol "$RESDIR" "$ANALYZE_EPOCH" kmeans "$ANALYZE_NUMK" "$ANALYZE_APIX" || {
+    status=$?
+    echo "ERROR: dsdsh eval_vol kmeans failed (exit $status)" >&2
+    exit "$status"
+}
 
 # =============================================================================
 # Step 3: Reconstruct PC-traversal volumes (continuous motion)
@@ -165,10 +166,11 @@ if [ "$ANALYZE_PC_NUM" -gt 0 ]; then
     echo "============================================================"
     echo "Step 3: dsdsh eval_vol pc (top $ANALYZE_PC_NUM PCs)"
     echo "============================================================"
-    dsdsh eval_vol "$RESDIR" "$ANALYZE_EPOCH" pc "$ANALYZE_PC_NUM" "$ANALYZE_APIX"
-    if [ $? -ne 0 ]; then
-        echo "WARNING: dsdsh eval_vol pc returned non-zero (exit $?)"
-    fi
+    dsdsh eval_vol "$RESDIR" "$ANALYZE_EPOCH" pc "$ANALYZE_PC_NUM" "$ANALYZE_APIX" || {
+        status=$?
+        echo "ERROR: dsdsh eval_vol pc failed (exit $status)" >&2
+        exit "$status"
+    }
 fi
 
 # =============================================================================

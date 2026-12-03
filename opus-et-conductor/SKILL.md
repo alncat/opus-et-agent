@@ -53,7 +53,8 @@ mask, since 8b auto-creates a default sphere):
    derived values and per-tomostar completion. Omit `--assume-env` for standalone validation.
 2. If a gate precedes this phase and is unapproved → open checkpoint (see
    [gate_protocols.md](./references/gate_protocols.md)), wait, record the decision.
-3. With the cluster MCP connection, use `opus_submit_phase` with the phase, script and
+3. On the cluster, use `opus_train` for Phase 8b and `opus_analyze` for Gate 3 preparation.
+   For other jobs use `opus_submit_phase` with the phase, script and
    species configuration. It checks the gate, validates inputs, submits and records the job ID.
    Reuse the same request ID after an interruption. With a skills-only installation,
    submit with `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/<script>"`

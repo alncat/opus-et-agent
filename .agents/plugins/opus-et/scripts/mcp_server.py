@@ -16,6 +16,7 @@ Requires zero third-party packages to run; scientific tools invoke the workspace
 from __future__ import annotations
 
 import argparse
+import csv
 import importlib.util
 import hashlib
 import json
@@ -225,6 +226,8 @@ def _tool_validate_phase(args: dict[str, Any]) -> dict[str, Any]:
         cmd.append("--assume-env")
     if args.get("dry_run"):
         cmd.append("--dry-run")
+    if args.get("before_submit"):
+        cmd.append("--before-submit")
     if args.get("config_only"):
         cmd.append("--config-only")
 
@@ -258,6 +261,64 @@ def _tool_extract_config(args: dict[str, Any]) -> dict[str, Any]:
     if proc.returncode:
         raise RuntimeError(proc.stderr.strip() or f"extract_config exited {proc.returncode}")
     return json.loads(proc.stdout)
+
+
+def _tool_check_geometry(args):
+    work = Path(args["work_dir"]).resolve()
+    if not work.is_dir():
+        raise FileNotFoundError(work)
+    if args.get("action", "read") == "submit":
+        submit = {k: v for k, v in args.items() if k != "action"}
+        return _tool_submit_phase(dict(submit, phase="5c", script="warp_geometry_qc.slurm"))
+    metrics = work / "gate1_qc/geometry_metrics.tsv"
+    if not metrics.exists():
+        return {"status": "unavailable", "metrics": str(metrics), "series": []}
+    numbers = ("warp_scale", "warp_r", "z_direct_r", "z_mirrored_r", "tilt0_scale", "tilt0_r")
+    series = []
+    names = set()
+    with metrics.open(newline="") as stream:
+        rows = csv.DictReader(stream, delimiter="\t")
+        if not {"TS", "verdict", "problems", *numbers}.issubset(rows.fieldnames or []):
+            raise ValueError(f"Unexpected geometry summary header in {metrics}")
+        for row in rows:
+            ts = row["TS"]
+            if not ts or Path(ts).name != ts or ts in names or row["verdict"] not in {"pass", "FAIL"}:
+                raise ValueError(f"Invalid or duplicate geometry record: {ts!r}")
+            names.add(ts)
+            values = {k: float(row[k]) if row[k] else None for k in numbers}
+            if any(v is not None and not math.isfinite(v) for v in values.values()):
+                raise ValueError(f"Non-finite geometry metrics for {ts}")
+            preview = metrics.parent / "geometry" / f"{ts}_geometry.png"
+            result = metrics.parent / "geometry" / f"{ts}_geometry.json"
+            missing = [name for name, path in (("preview", preview), ("result_json", result))
+                       if not path.is_file() or not path.stat().st_size]
+            # Older summaries counted the numerical result alone as the verdict.
+            numeric = row.get("numeric_verdict", row["verdict"] if values["warp_scale"] is not None else None)
+            verdict = "FAIL" if missing else row["verdict"]
+            series.append({"tomo": ts, "recorded_verdict": row["verdict"], "numeric_verdict": numeric or None,
+                           "verdict": verdict, "problems": row["problems"], "missing_artifacts": missing,
+                           **values, "preview": None if "preview" in missing else str(preview)})
+    return {"status": "recorded" if series else "empty", "metrics": str(metrics), "series": series,
+            "failed_series": [r["tomo"] for r in series if r["verdict"] == "FAIL"]}
+
+
+def _tool_evaluate_picks(args):
+    for key in ("radius_A", "coords_angpix", "ref_angpix"):
+        if key in args and args[key] <= 0:
+            raise ValueError(f"{key} must be positive")
+    script = _skill_path("opus-et-analysis", "scripts", "tm_eval_agreement.py")
+    cmd = [_sci_python(), str(script), "--candidate", args["candidate"], "--reference", args["reference"],
+           "--radius-A", str(args["radius_A"])]
+    for key in ("coords_angpix", "ref_angpix", "tomo", "score_col"):
+        if key in args:
+            cmd.extend(["--" + key.replace("_", "-"), str(args[key])])
+    proc = subprocess.run(cmd, cwd=args.get("work_dir"), capture_output=True, text=True, timeout=300)
+    if proc.returncode:
+        raise ValueError(proc.stderr.strip() or "Pick evaluation failed")
+    result = json.loads(proc.stdout)
+    if not result["n_reference"]:
+        raise ValueError("No reference particles matched the requested selection")
+    return result
 
 
 def _tool_compute_fsc(args: dict[str, Any]) -> dict[str, Any]:
@@ -420,6 +481,36 @@ def _tool_tm_auto_tune(args):
     return plan
 
 
+def _submit_scientific_job(args, phase, script, options):
+    submit = args.copy()
+    label = submit["species"]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", label):
+        raise ValueError("Expected a species label such as ribo or fas")
+    skill = Path(submit.get("skill_dir") or _skill_path("opus-et-warp")).resolve()
+    if not submit.get("species_conf"):
+        named = skill / f"species_{label}.conf"
+        submit["species_conf"] = str(named if named.is_file() else skill / "species.conf")
+    exports = {}
+    for key, variable, minimum in options:
+        if key in submit:
+            value = submit.pop(key)
+            if value < minimum:
+                raise ValueError(f"{key} must be at least {minimum}")
+            exports[variable] = value
+    return _tool_submit_phase(dict(submit, phase=phase, script=script, extra_exports=exports))
+
+
+def _tool_train(args):
+    return _submit_scientific_job(args, "8b", "train_opuset.slurm",
+                                  [("epochs", "NUM_EPOCHS_OVERRIDE", 1)])
+
+
+def _tool_analyze(args):
+    return _submit_scientific_job(args, "analysis", "analyze_opuset.slurm",
+                                  [("epoch", "ANALYZE_EPOCH_OVERRIDE", 0),
+                                   ("clusters", "ANALYZE_NUMK_OVERRIDE", 1)])
+
+
 _SAFE_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -531,6 +622,8 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("Validate the same pipeline.conf that the submitted script will source")
             if not species_conf and conf.is_file():
                 val_args["species_conf"] = str(conf)
+            if phase == "5c" and script_path.name == "warp_geometry_qc.slurm":
+                val_args["before_submit"] = True
             validation = _tool_validate_phase(val_args)
             if validation["returncode"] != 0:
                 checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
@@ -742,6 +835,21 @@ def _tool_poll_jobs(args: dict[str, Any]) -> dict[str, Any]:
 
 GATE_ENUM = ["setup", "alignment_qc", "tm_params", "picks_qc", "state_selection", "refine"]
 
+def _scientific_job_schema(options):
+    return {"type": "object", "required": ["work_dir", "species"], "additionalProperties": False,
+            "properties": {
+                "work_dir": {"type": "string", "description": "Absolute cluster project directory."},
+                "species": {"type": "string", "description": "TM_LABEL in the job configuration."},
+                "skill_dir": {"type": "string", "description": "Configured opus-et-warp directory."},
+                "species_conf": {"type": "string", "description": "Override species_<label>.conf or species.conf."},
+                "partition": {"type": "string", "description": "Optional SLURM partition."},
+                "gres": {"type": "string", "description": "Optional SLURM resource override."},
+                "dry_run": {"type": "boolean", "description": "Validate and preview without submitting."},
+                "request_id": {"type": "string", "description": "Reuse on retry. Change for an intentional repeat."},
+                **options,
+            }}
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "opus_preflight",
@@ -848,6 +956,29 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "opus_check_geometry",
+        "description": "Read the recorded Phase 5c per-series geometry metrics and preview paths. Use submit to run QC.",
+        "inputSchema": {"type": "object", "properties": {
+            "work_dir": {"type": "string", "description": "Cluster project directory."},
+            "action": {"type": "string", "enum": ["read", "submit"], "default": "read"},
+            "skill_dir": {"type": "string", "description": "Configured WARP skill directory for submission."},
+            "request_id": {"type": "string", "description": "Submission ID. Use a fresh ID for intentional recomputation."},
+        }, "required": ["work_dir"], "additionalProperties": False},
+    },
+    {
+        "name": "opus_evaluate_picks",
+        "description": "Score an existing candidate STAR against trusted reference picks at a physical match radius.",
+        "inputSchema": {"type": "object", "properties": {
+            "work_dir": {"type": "string", "description": "Working directory for relative STAR paths."},
+            "candidate": {"type": "string"}, "reference": {"type": "string"},
+            "radius_A": {"type": "number", "description": "Positive match radius in angstroms."},
+            "tomo": {"type": "string", "description": "Optional tomogram name."},
+            "coords_angpix": {"type": "number", "description": "Candidate angstroms/pixel if missing from STAR."},
+            "ref_angpix": {"type": "number", "description": "Reference angstroms/pixel if missing from STAR."},
+            "score_col": {"type": "string", "description": "Candidate STAR score column override."},
+        }, "required": ["candidate", "reference", "radius_A"], "additionalProperties": False},
+    },
+    {
         "name": "opus_compute_fsc",
         "description": "Compute gold-standard masked FSC (with phase-randomization correction by default) between two half-maps for Gate-4 resolution sign-off.",
         "inputSchema": {
@@ -947,6 +1078,21 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "opus_train",
+        "description": "Submit species-specific OPUS-ET heterogeneity training and return its SLURM job ID.",
+        "inputSchema": _scientific_job_schema({
+            "epochs": {"type": "integer", "minimum": 1, "description": "Override NUM_EPOCHS."},
+        }),
+    },
+    {
+        "name": "opus_analyze",
+        "description": "Submit latent-space analysis and cluster-map generation from a trained OPUS-ET checkpoint.",
+        "inputSchema": _scientific_job_schema({
+            "epoch": {"type": "integer", "minimum": 0, "description": "Zero-based epoch. Script default is latest."},
+            "clusters": {"type": "integer", "minimum": 1, "description": "Number of k-means clusters."},
+        }),
+    },
+    {
         "name": "opus_submit_phase",
         "description": "Enforce guard_sbatch + validate.sh, submit a pipeline SLURM script with sbatch, and atomically record its job_id in .opus_run_state.json.",
         "inputSchema": {
@@ -1001,12 +1147,16 @@ HANDLERS = {
     "opus_record_checkpoint": _tool_record_checkpoint,
     "opus_exclude_tomostar": _tool_exclude_tomostar,
     "opus_validate_phase": _tool_validate_phase,
+    "opus_check_geometry": _tool_check_geometry,
+    "opus_evaluate_picks": _tool_evaluate_picks,
     "opus_extract_config": _tool_extract_config,
     "opus_compute_fsc": _tool_compute_fsc,
     "opus_gen_gallery_cxc": _tool_gen_gallery_cxc,
     "opus_gen_artiax_scene": _tool_gen_artiax_scene,
     "opus_check_sbatch": _tool_check_sbatch,
     "opus_diagnose_job": _tool_diagnose_job,
+    "opus_train": _tool_train,
+    "opus_analyze": _tool_analyze,
     "opus_submit_phase": _tool_submit_phase,
     "opus_poll_jobs": _tool_poll_jobs,
     "opus_tm_auto_tune": _tool_tm_auto_tune,
@@ -1019,7 +1169,8 @@ HANDLERS = {
 
 CLUSTER_TOOLS = {"opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
                  "opus_record_checkpoint", "opus_exclude_tomostar", "opus_validate_phase",
-                 "opus_diagnose_job", "opus_submit_phase", "opus_poll_jobs", "opus_tm_auto_tune"}
+                 "opus_diagnose_job", "opus_submit_phase", "opus_poll_jobs", "opus_tm_auto_tune",
+                 "opus_train", "opus_analyze", "opus_check_geometry"}
 DESKTOP_TOOLS = {"opus_gen_gallery_cxc", "opus_gen_artiax_scene"}
 for tool in TOOLS:
     tool["inputSchema"]["properties"]["expected_host"] = {

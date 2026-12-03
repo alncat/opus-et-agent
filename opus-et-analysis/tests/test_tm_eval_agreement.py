@@ -196,3 +196,18 @@ def test_cli_reports_best_f1(tmp_path):
     rec = json.loads((tmp_path / "o.json").read_text())
     assert rec["n_reference"] == 2
     assert rec["best"]["f1"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("pixel", [0, -1, np.inf, np.nan])
+@pytest.mark.parametrize("source", ["STAR", "fallback"])
+def test_invalid_pixel_size_rejected(tmp_path, source, pixel):
+    path = tmp_path / "p.star"
+    _write_star(path, [(1, 2, 3), (4, 5, 6)])
+    table = starfile.read(path)
+    if source == "STAR":
+        table.loc[1, "rlnPixelSize"] = pixel
+    else:
+        del table["rlnPixelSize"]
+    starfile.write(table, path, overwrite=True)
+    with pytest.raises(ValueError, match="pixel size"):
+        te.read_star_coords(path, angpix=pixel if source == "fallback" else 1)

@@ -85,6 +85,10 @@ def test_initialize_and_tools_list():
         "opus_submit_phase",
         "opus_poll_jobs",
         "opus_tm_auto_tune",
+        "opus_check_geometry",
+        "opus_evaluate_picks",
+        "opus_train",
+        "opus_analyze",
     }
     assert expected == names
 
@@ -283,7 +287,7 @@ def test_stdio_transport_end_to_end_with_system_python3():
     assert [m["id"] for m in lines] == [1, 2, 3]
     assert lines[0]["result"]["serverInfo"]["name"] == "opus-et"
     assert lines[1]["result"] == {}
-    assert len(lines[2]["result"]["tools"]) == 15
+    assert {tool["name"] for tool in lines[2]["result"]["tools"]} == set(srv.HANDLERS)
 
 
 @pytest.mark.parametrize("name, extra", [
@@ -610,3 +614,128 @@ def test_poll_jobs_does_not_transition_when_squeue_fails(tmp_path, monkeypatch):
     assert not err
     assert polled["query_succeeded"] is False
     assert rs.load_state(tmp_path)["phases"]["5"]["status"] == "running"
+
+@pytest.mark.parametrize("name,phase,script,settings,exports", [
+    ("opus_train", "8b", "train_opuset.slurm", {"epochs": 8}, ["NUM_EPOCHS_OVERRIDE=8"]),
+    ("opus_analyze", "analysis", "analyze_opuset.slurm", {"epoch": 0, "clusters": 12},
+     ["ANALYZE_EPOCH_OVERRIDE=0", "ANALYZE_NUMK_OVERRIDE=12"]),
+])
+def test_scientific_job_tools(tmp_path, monkeypatch, name, phase, script, settings, exports):
+    assert name in srv.Session("cluster").tools
+    assert name not in srv.Session("desktop").tools
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / script).touch()
+    (tmp_path / "pipeline.conf").write_text(f'WORK_DIR="{tmp_path}"\n')
+    (tmp_path / "species_fas.conf").write_text("TM_LABEL=fas\n")
+    rs = srv._mod("run_state")
+    rs.init_state(tmp_path)
+    args = dict(work_dir=str(tmp_path), skill_dir=str(tmp_path), species="fas", **settings)
+    err, blocked = _call_tool(name, args)
+    assert err and "picks_qc" in blocked["error"]
+    with rs.edit_state(tmp_path) as state:
+        rs.record_checkpoint(state, "picks_qc", "approved", species="fas")
+
+    def validate(params):
+        assert params["phase"] == phase
+        assert params["species_conf"] == str(tmp_path / "species_fas.conf")
+        return {"returncode": 0}
+    monkeypatch.setattr(srv, "_tool_validate_phase", validate)
+    calls = []
+    def submit(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="715", stderr="")
+    monkeypatch.setattr(srv, "_run_cmd", submit)
+    err, preview = _call_tool(name, dict(args, dry_run=True))
+    assert not err and preview["dry_run"] and not calls
+    for _ in range(2):
+        err, result = _call_tool(name, args)
+        assert not err and result["job_id"] == "715"
+    assert len(calls) == 1 and calls[0][-1] == str(tmp_path / "scripts" / script)
+    assert all(item in preview["command_line"] for item in exports)
+    assert rs.load_state(tmp_path)["phases"]["fas:" + phase]["job_ids"] == ["715"]
+    bad = dict(args, **{next(iter(settings)): -1})
+    assert _call_tool(name, bad)[0]
+
+
+def test_read_geometry_and_explicit_recompute(tmp_path, monkeypatch):
+    args = {"work_dir": str(tmp_path)}
+    err, missing = _call_tool("opus_check_geometry", args)
+    assert not err and missing["status"] == "unavailable"
+    folder = tmp_path / "gate1_qc/geometry"
+    folder.mkdir(parents=True)
+    summary = folder.parent / "geometry_metrics.tsv"
+    summary.write_text("TS\tverdict\twarp_scale\twarp_r\tz_direct_r\tz_mirrored_r\ttilt0_scale\ttilt0_r\tproblems\n"
+                       "A\tpass\t1.0\t0.75\t0.8\t0.1\t1.0\t0.7\t\n"
+                       "B\tFAIL\t2.0\t0.3\t\t\t\t\tscale mismatch\n")
+    png = folder / "A_geometry.png"
+    png.write_bytes(b"preview")
+    for ts in ("A", "B"):
+        (folder / f"{ts}_geometry.json").write_text("{}")
+    err, result = _call_tool("opus_check_geometry", args)
+    assert not err and result["failed_series"] == ["B"]
+    assert result["series"][0]["preview"] == str(png)
+    assert result["series"][1]["warp_scale"] == 2 and result["series"][1]["problems"] == "scale mismatch"
+    png.write_bytes(b"")
+    err, result = _call_tool("opus_check_geometry", args)
+    assert not err and result["failed_series"] == ["A", "B"]
+    a = result["series"][0]
+    assert a["numeric_verdict"] == "pass" and a["verdict"] == "FAIL"
+    assert a["preview"] is None and "preview" in a["missing_artifacts"]
+
+    # A recorded job failure persists even if the missing preview is supplied later.
+    rows = summary.read_text().splitlines()
+    rows[0] += "\tnumeric_verdict"
+    rows[1] = rows[1].replace("\tpass\t", "\tFAIL\t") + "Missing preview\tpass"
+    rows[2] += "\tFAIL"
+    summary.write_text("\n".join(rows) + "\n")
+    png.write_bytes(b"preview")
+    err, result = _call_tool("opus_check_geometry", args)
+    a = result["series"][0]
+    assert not err and a["recorded_verdict"] == "FAIL" and a["numeric_verdict"] == "pass"
+    assert a["verdict"] == "FAIL" and a["missing_artifacts"] == []
+    assert not srv._mod("run_state").state_path(tmp_path).exists()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/warp_geometry_qc.slurm").touch()
+    (tmp_path / "pipeline.conf").write_text(f'WORK_DIR="{tmp_path}"\n')
+    rs = srv._mod("run_state")
+    rs.init_state(tmp_path)
+    request = dict(args, action="submit", skill_dir=str(tmp_path), request_id="second")
+    err, denied = _call_tool("opus_check_geometry", request)
+    assert err and "setup" in denied["error"]
+    with rs.edit_state(tmp_path) as state:
+        rs.record_checkpoint(state, "setup", "approved")
+    def validate(params):
+        assert params["phase"] == "5c" and params["before_submit"]
+        return {"returncode": 0}
+    submitted = []
+    def scheduler(argv, **kwargs):
+        submitted.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="527", stderr="")
+    monkeypatch.setattr(srv, "_tool_validate_phase", validate)
+    monkeypatch.setattr(srv, "_run_cmd", scheduler)
+    for _ in range(2):
+        err, job = _call_tool("opus_check_geometry", request)
+        assert not err and job["phase"] == "5c" and job["job_id"] == "527"
+    assert len(submitted) == 1 and job["script"] == "warp_geometry_qc.slurm"
+    assert "opus_check_geometry" not in srv.Session("desktop").tools
+
+
+def test_pick_evaluation_physical_units(tmp_path):
+    cols = "data_particles\nloop_\n_rlnMicrographName\n_rlnCoordinateX\n_rlnCoordinateY\n_rlnCoordinateZ\n"
+    (tmp_path / "candidate.star").write_text(cols + "_rlnScore\nA 10 0 0 0.9\nB 8 0 0 0.5\n")
+    (tmp_path / "reference.star").write_text(cols + "A 20 0 0\n")
+    args = dict(work_dir=str(tmp_path), candidate="candidate.star", reference="reference.star",
+                radius_A=1, coords_angpix=2, ref_angpix=1, tomo="A")
+    err, result = _call_tool("opus_evaluate_picks", args)
+    assert not err and result["best"]["f1"] == 1 and result["n_candidate"] == 1
+    assert _call_tool("opus_evaluate_picks", dict(args, radius_A=-1))[0]
+    assert _call_tool("opus_evaluate_picks", dict(args, tomo="absent"))[0]
+
+@pytest.mark.parametrize("bad", ["candidate", "reference"])
+def test_evaluate_picks_rejects_zero_star_pixel_size(tmp_path, bad):
+    header = "data_particles\nloop_\n_rlnMicrographName\n_rlnCoordinateX\n_rlnCoordinateY\n_rlnCoordinateZ\n_rlnPixelSize\n_rlnScore\n"
+    for kind in ("candidate", "reference"):
+        (tmp_path / kind).write_text(header + f"A 100 0 0 {0 if kind == bad else 1} 0.9\n")
+    err, result = _call_tool("opus_evaluate_picks", dict(work_dir=str(tmp_path), candidate="candidate",
+                                                        reference="reference", radius_A=1))
+    assert err and "pixel size" in result["error"]
