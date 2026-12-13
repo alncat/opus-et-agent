@@ -72,6 +72,7 @@ def test_initialize_and_tools_list():
     expected = {
         "opus_preflight",
         "opus_get_run_state",
+        "opus_next_action",
         "opus_open_checkpoint",
         "opus_record_checkpoint",
         "opus_exclude_tomostar",
@@ -519,7 +520,6 @@ def test_submit_phase_and_poll_jobs_with_multispecies_isolation(tmp_path, monkey
         "skill_dir": str(skill),
         "species": "fas",
         "species_conf": str(spec_fas),
-        "skip_validate": True,
     })
     assert err is True
     assert "picks_qc" in blocked["error"] and "fas" in blocked["error"]
@@ -551,6 +551,7 @@ def test_submit_phase_and_poll_jobs_with_multispecies_isolation(tmp_path, monkey
 
     monkeypatch.setattr(srv, "_run_cmd", fake_run)
 
+    monkeypatch.setattr(srv, "_tool_validate_phase", lambda args: {"returncode": 0})
     # Dry run does not invoke sbatch or mutate phases
     err, dry = _call_tool("opus_submit_phase", {
         "work_dir": str(tmp_path),
@@ -561,7 +562,6 @@ def test_submit_phase_and_poll_jobs_with_multispecies_isolation(tmp_path, monkey
         "species_conf": str(spec_fas),
         "partition": "gpu",
         "gres": "gpu:4",
-        "skip_validate": True,
         "dry_run": True,
     })
     assert not err and dry["dry_run"] is True and not calls
@@ -576,7 +576,6 @@ def test_submit_phase_and_poll_jobs_with_multispecies_isolation(tmp_path, monkey
         "species_conf": str(spec_fas),
         "partition": "gpu",
         "gres": "gpu:4",
-        "skip_validate": True,
     })
     assert not err
     assert sub["job_id"] == "54321"

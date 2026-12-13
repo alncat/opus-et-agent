@@ -20,6 +20,7 @@ chained with shell operators, or wrapped in `ssh` / `sh -c` / `bash -c`):
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -358,22 +359,24 @@ def extract_sbatch_calls(cmd, cwd, env=None, *, is_remote=False):
     return [(t, d, r) for t, d, r, _, _ in _extract_sbatch_contexts(cmd, cwd, env, is_remote=is_remote)]
 
 
+def _load_state_module():
+    path = Path(__file__).resolve().parents[1] / "skills/opus-et-conductor/scripts/run_state.py"
+    spec = importlib.util.spec_from_file_location("_opus_guard_state", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_run_state = _load_state_module()
+
+
 def gate_approved(state: dict[str, Any], gate: str, species: str | None = None) -> bool:
-    """Mirror opus-et-conductor/scripts/run_state.py::gate_approved."""
-    checkpoints = state.get("checkpoints")
-    if not isinstance(checkpoints, list):
+    if not isinstance(state.get("checkpoints"), list):
         return False
-    sp = (species or "").strip() or None
-    records = []
-    for c in checkpoints:
-        if not isinstance(c, dict) or c.get("gate") != gate:
-            continue
-        if gate not in SHARED_GATES:
-            rec_sp = (str(c.get("species") or "").strip() or None) if c.get("species") is not None else None
-            if rec_sp != sp:
-                continue
-        records.append(c)
-    return bool(records) and records[-1].get("decision", "approved") == "approved"
+    try:
+        return _run_state.gate_approved(state, gate, species)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
 
 
 def _is_local_viz_sbatch(tokens: list[str]) -> str | None:

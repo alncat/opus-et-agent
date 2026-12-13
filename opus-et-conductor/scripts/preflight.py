@@ -7,6 +7,7 @@ The conductor (Claude) asks the user for anything in ``missing``.
 """
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,38 @@ def check_warp_fork(warp_dir, run=_default_run):
     except (OSError, subprocess.SubprocessError):
         return False
     return "dont_correct_ctf_3d" in getattr(proc, "stdout", "")
+
+
+def check_scientific_python(python, run=_default_run):
+    """Report per-tool capabilities without blocking unrelated cluster phases."""
+    required = {
+        "opus_extract_config": ["numpy"],
+        "opus_evaluate_picks": ["numpy", "pandas", "starfile"],
+        "opus_tm_auto_tune": ["numpy", "pandas", "starfile"],
+        "opus_compute_fsc": ["numpy", "scipy", "matplotlib", "mrcfile"],
+    }
+    modules = sorted(set().union(*required.values()))
+    code = """import importlib, json, sys
+failed = []
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except Exception:
+        failed.append(name)
+print(json.dumps(failed))
+"""
+    try:
+        result = run([python, "-c", code, *modules])
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "Python probe failed")
+        missing = json.loads(result.stdout)
+        if not isinstance(missing, list) or any(name not in modules for name in missing):
+            raise ValueError("Unexpected scientific interpreter response")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return {"executable": python, "error": str(exc), "unavailable": {tool: ["interpreter"] for tool in required}}
+    unavailable = {tool: sorted(set(deps).intersection(missing)) for tool, deps in required.items()
+                   if set(deps).intersection(missing)}
+    return {"executable": python, "missing": missing, "unavailable": unavailable}
 
 
 def probe(known=None, run=_default_run, which=shutil.which):
@@ -126,6 +159,7 @@ def main(argv=None):
         if v is not None
     }
     result = probe(known)
+    result["environment"]["scientific_python"] = check_scientific_python(os.getenv("OPUS_ET_PYTHON") or sys.executable)
     if args.work_dir:
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:

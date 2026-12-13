@@ -9,6 +9,7 @@ against squeue.
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,13 +78,107 @@ def phase_job_ids(entry):
     return [str(v) for v in values]
 
 
+def fingerprint(**files):
+    """Hash small control files without sourcing shell code or storing settings."""
+    result = {}
+    for name, path in files.items():
+        if path is not None:
+            path = Path(path).absolute()
+            if not path.is_file():
+                raise ValueError(f"Missing {name} file: {path}")
+            result[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    return result
+
+
+def changed_inputs(inputs):
+    changed = []
+    for name, item in inputs.items():
+        try:
+            current = fingerprint(**{name: item["path"]})
+        except (OSError, ValueError):
+            changed.append(name)
+        else:
+            if current[name] != item:
+                changed.append(name)
+    return sorted(changed)
+
+
+def checkpoint_inputs(state, gate, species=None, *, skill_dir=None, species_conf=None):
+    project = state["project"]
+    work = Path(project["work_dir"])
+    pipeline = work / project.get("pipeline_conf", "pipeline.conf")
+    if skill_dir:
+        pipeline = Path(skill_dir).resolve() / "pipeline.conf"
+    files = {}
+    if skill_dir or pipeline.is_file():
+        files["pipeline"] = pipeline
+    if gate not in SHARED_GATES:
+        if species_conf:
+            files["species"] = work / species_conf
+        else:
+            named = pipeline.parent / f"species_{species}.conf"
+            default = pipeline.parent / "species.conf"
+            if species and named.is_file():
+                files["species"] = named
+            elif default.is_file():
+                files["species"] = default
+    return fingerprint(**files)
+
+
+def stale_phases(state):
+    """Freshness is independent of lifecycle, especially for running jobs."""
+    return {key: changed for key, entry in state["phases"].items()
+            if (changed := changed_inputs(entry.get("inputs", {})))}
+
+
+def latest_checkpoint(state, gate, species=None):
+    return next((c for c in reversed(state.get("checkpoints", []))
+                 if _checkpoint_matches(c, gate, species)), {})
+
+
 def gate_approved(state, gate, species=None):
-    # Old protocols omitted decision; retain those recorded approvals. New
-    # records always carry a decision, and the latest record supersedes earlier ones.
-    # For species-scoped gates, approvals never leak across species labels.
-    records = [c for c in state.get('checkpoints', [])
-               if _checkpoint_matches(c, gate, species)]
-    return bool(records) and records[-1].get('decision', 'approved') == 'approved'
+    record = latest_checkpoint(state, gate, species)
+    if not record or record.get("decision", "approved") != "approved":
+        return False
+    return not changed_inputs(record.get("reviewed_inputs", {}))
+
+
+def next_action(state, key, required, species=None, *, joint=False):
+    """Recommend a safe next step for an explicit phase. Never authorize sbatch."""
+    entry = state["phases"].get(key, {})
+    status = entry.get("status", "pending")
+
+    def action(name, **detail):
+        return dict(phase=key, status=status, next_action=name, **detail)
+
+    unresolved = [rid for rid, intent in state.get("submissions", {}).items()
+                  if intent.get("phase") == key and not intent.get("job_id")]
+    if unresolved:
+        return action("reconcile_submission", request_ids=unresolved)
+    if status == "running":
+        return action("poll_jobs", job_ids=phase_job_ids(entry))
+    if changed := changed_inputs(entry.get("inputs", {})):
+        return action("review_stale", changed_inputs=changed)
+    if status == "failed":
+        return action("diagnose_job", job_ids=phase_job_ids(entry))
+    if status == "verifying":
+        return action("verify_outputs")
+    if status in ("done", "skipped"):
+        return action("check_completion" if status == "done" else "skip")
+    if state.get("demo_replay"):
+        return action("inspect_replay")
+    if state.get("preflight", {}).get("status") != "done":
+        return action("preflight")
+    labels = state["project"].get("species", []) if joint else [species]
+    if joint and not labels:
+        return action("select_species")
+    for gate in required:
+        for label in labels:
+            if gate not in SHARED_GATES and not label:
+                return action("select_species")
+            if not gate_approved(state, gate, label):
+                return action("review_gate", gate=gate, species=None if gate in SHARED_GATES else label)
+    return action("validate")
 
 
 def record_checkpoint(state, gate, decision, phase=None, species=None, **evidence):
@@ -91,6 +186,8 @@ def record_checkpoint(state, gate, decision, phase=None, species=None, **evidenc
     if gate not in dict(GATES) or decision not in ('approved', 'rejected', 'pending'):
         raise ValueError('unknown gate or checkpoint decision')
     sp = None if gate in SHARED_GATES else normalize_species(species)
+    if "reviewed_inputs" not in evidence:
+        evidence["reviewed_inputs"] = checkpoint_inputs(state, gate, sp)
     record = dict(evidence, gate=gate, decision=decision)
     if sp is not None:
         record['species'] = sp
@@ -98,8 +195,10 @@ def record_checkpoint(state, gate, decision, phase=None, species=None, **evidenc
     if phase is not None:
         key = phase_key(phase, sp)
         record['phase'] = key
-        set_phase(state, phase, 'ready' if decision == 'approved' else 'checkpoint',
-                  species=sp, gate=gate)
+        # A gate review must not hide a live job from scheduler reconciliation.
+        if state["phases"].get(key, {}).get("status") not in ("running", "verifying"):
+            set_phase(state, phase, 'ready' if decision == 'approved' else 'checkpoint',
+                      species=sp, gate=gate)
     state.setdefault('checkpoints', []).append(record)
     return state
 
@@ -215,10 +314,16 @@ def confirm_gate(work_dir, gate, decision, phase, evidence, generation, reviewer
     with edit_state(work_dir) as state:
         if gate_generation(state, gate, sp) != generation:
             raise ValueError("Checkpoint changed during review; review the current checkpoint again")
-        latest = next((c for c in reversed(state["checkpoints"])
-                       if _checkpoint_matches(c, gate, sp)), {})
-        if phase is None and latest.get("decision") == "pending":
-            phase = latest.get("phase")
+        latest = latest_checkpoint(state, gate, sp)
+        if latest.get("decision") == "pending":
+            if phase is None:
+                phase = latest.get("phase")
+            if "reviewed_inputs" in latest:
+                if evidence.get("reviewed_inputs", latest["reviewed_inputs"]) != latest["reviewed_inputs"]:
+                    raise ValueError("Checkpoint inputs differ from the pending review")
+                evidence = dict(evidence, reviewed_inputs=latest["reviewed_inputs"])
+        if changed_inputs(evidence.get("reviewed_inputs", {})):
+            raise ValueError("Configuration changed during review. Open a new checkpoint.")
         confirmation = {"reviewer": reviewer, "channel": channel,
                         "time_utc": datetime.now(timezone.utc).isoformat()}
         record_checkpoint(state, gate, decision, phase, species=sp,

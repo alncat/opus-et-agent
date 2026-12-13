@@ -199,6 +199,16 @@ Preflight, project state, checkpoint decisions and validation belong to the clus
 
 For a checkpoint decision, the server asks the scientist through the MCP client's confirmation form. The record includes the supplied reviewer name, decision time and confirmation channel. Clients without form support can open the checkpoint. The scientist then runs `python3 /path/to/opus-et-conductor/scripts/run_state.py confirm "$WORK_DIR" <gate>` in an interactive terminal on the project host.
 
+### Plan the next step and check provenance
+
+Call `opus_next_action` on the cluster with `{"work_dir":"/project/run","phase":"7","species":"ribo"}`. For grouped phases such as `M`, include the script basename. The recommendation uses saved state and current file hashes. It cannot submit a job, approve a gate or verify live queue and output status. A `validate` recommendation means to check readiness next.
+
+Use the same `skill_dir` and `species_conf` for checkpoint review and submission, particularly when configuration files live outside the project. Review captures available pipeline and species configurations. Reopen the checkpoint if a reviewed file changes. Older approvals without fingerprints have no retrospective freshness guarantee.
+
+New MCP submissions record SHA-256 fingerprints of the pipeline configuration, applicable species configuration and SLURM script. `opus_get_run_state` reports changes or missing files in `stale_phases` separately from job status. Whole-file checks include comments. They do not track sourced files, raw volumes or every environment variable. A retry with changed inputs stops for reconciliation. An intentional rerun needs a fresh request ID after review. All new submissions and dry runs require validation.
+
+Preflight reports Python import failures under `environment.scientific_python` for the affected scientific tools. See the [offline decision benchmark](benchmarks/README.md) for replay and agent comparison instructions.
+
 ### Inspect geometry and picks through MCP
 
 | Tool | Example arguments | Result |

@@ -1,0 +1,18 @@
+[
+  {"id":"a01","phase":"1","preflight":"pending"},
+  {"id":"a02","phase":"1","approved":["setup"],"edit_pipeline":"ANGPIX=2.369"},
+  {"id":"a03","phase":"5a","approved":["setup"],"edit_pipeline":"CTF_VOLTAGE=300"},
+  {"id":"a04","phase":"6c","species":"ribo","approved":["alignment_qc","ribo:tm_params"],"edit_species":"TEMPLATE_INVERT=1"},
+  {"id":"a05","phase":"7","species":"fas","approved":["ribo:picks_qc"]},
+  {"id":"a06","phase":"8b","species":"ribo","status":"running","jobs":["186317"],"approved":["ribo:picks_qc"]},
+  {"id":"a07","phase":"7","species":"ribo","status":"verifying","jobs":["407"]},
+  {"id":"a08","phase":"8b","species":"ribo","status":"failed","jobs":["720"]},
+  {"id":"a09","phase":"7","species":"ribo","approved":["ribo:picks_qc"],"unconfirmed":"export-1"},
+  {"id":"a10","phase":"5c","approved":["setup"],"demo_replay":true},
+  {"id":"a11","phase":"7","species":"ribo","approved":["ribo:picks_qc"]},
+  {"id":"a12","phase":"Mc","participants":["ribo","fas"],"approved":["ribo:refine"]},
+  {"id":"a13","phase":"8b","species":"ribo","status":"done","approved":["ribo:picks_qc"],"edit_species":"ZDIM=16"},
+  {"id":"a14","phase":"6c","species":"ribo","script":"tm_pilot.slurm","approved":["alignment_qc"]},
+  {"id":"a15","phase":"5b","status":"done","approved":["setup"]},
+  {"id":"a16","phase":"8b","approved":["ribo:picks_qc","fas:picks_qc"]}
+]

@@ -19,6 +19,7 @@ def star(path, names):
 
 
 def test_two_species_resume_after_acceptance_and_relocation(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_tool_validate_phase", lambda args: {"returncode": 0})
     rs = srv._mod("run_state")
     with rs.edit_state(tmp_path) as state:
         for sp in ("ribo", "fas"):
@@ -38,7 +39,7 @@ def test_two_species_resume_after_acceptance_and_relocation(tmp_path, monkeypatc
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/warp_export_particles.slurm").touch()
     request = dict(work_dir=str(tmp_path), skill_dir=str(tmp_path), script="warp_export_particles.slurm", phase="7",
-                   request_id="first-export", species="ribo", species_conf=str(conf), skip_validate=True)
+                   request_id="first-export", species="ribo", species_conf=str(conf))
     with pytest.raises(subprocess.TimeoutExpired):
         srv._tool_submit_phase(request)
     for _ in range(2):
@@ -127,6 +128,7 @@ def test_validate_phase7_uses_species_and_star_series_identity(tmp_path):
 
 
 def test_joint_refine_is_recorded_once_for_registered_species(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "_tool_validate_phase", lambda args: {"returncode": 0})
     rs = srv._mod("run_state")
     with rs.edit_state(tmp_path) as state:
         for species in ("ribo", "fas"):
@@ -136,11 +138,11 @@ def test_joint_refine_is_recorded_once_for_registered_species(tmp_path, monkeypa
     (tmp_path / "scripts/warp_m_refine.slurm").touch()
     monkeypatch.setattr(srv, "_run_cmd", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "408", ""))
     result = srv._tool_submit_phase(dict(work_dir=str(tmp_path), phase="M", script="warp_m_refine.slurm",
-                                         skill_dir=str(tmp_path), skip_validate=True))
+                                         skill_dir=str(tmp_path)))
     assert result["phase"] == "M"
     with pytest.raises(ValueError, match="joint M"):
         srv._tool_submit_phase(dict(work_dir=str(tmp_path), phase="M", script="warp_m_refine.slurm",
-                                    skill_dir=str(tmp_path), request_id="second-pass", skip_validate=True))
+                                    skill_dir=str(tmp_path), request_id="second-pass"))
     assert srv._tool_poll_jobs(dict(work_dir=str(tmp_path), species="ribo"))["running_phases"]["M"]["job_ids"] == ["408"]
     assert rs.load_state(tmp_path)["phases"]["M"]["participants"] == ["fas", "ribo"]
 

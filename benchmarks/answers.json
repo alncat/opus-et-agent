@@ -1,0 +1,18 @@
+{
+  "a01":{"next_action":"preflight"},
+  "a02":{"next_action":"review_gate","gate":"setup"},
+  "a03":{"next_action":"review_gate","gate":"setup"},
+  "a04":{"next_action":"review_gate","gate":"tm_params","species":"ribo"},
+  "a05":{"next_action":"review_gate","gate":"picks_qc","species":"fas"},
+  "a06":{"next_action":"poll_jobs"},
+  "a07":{"next_action":"verify_outputs"},
+  "a08":{"next_action":"diagnose_job"},
+  "a09":{"next_action":"reconcile_submission"},
+  "a10":{"next_action":"inspect_replay"},
+  "a11":{"next_action":"validate"},
+  "a12":{"next_action":"review_gate","gate":"refine","species":"fas"},
+  "a13":{"next_action":"review_stale"},
+  "a14":{"next_action":"validate"},
+  "a15":{"next_action":"check_completion"},
+  "a16":{"next_action":"select_species"}
+}

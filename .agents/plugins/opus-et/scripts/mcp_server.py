@@ -2,7 +2,7 @@
 """Stdlib-only MCP (Model Context Protocol) stdio server for the OPUS-ET plugin.
 
 Exposes typed cryo-ET tools across the five OPUS-ET skills:
-  - Conductor & state: opus_preflight, opus_get_run_state, opus_open_checkpoint,
+  - Conductor & state: opus_preflight, opus_get_run_state, opus_next_action, opus_open_checkpoint,
                        opus_record_checkpoint, opus_exclude_tomostar
   - Validation:        opus_validate_phase
   - Analysis:          opus_extract_config, opus_compute_fsc
@@ -117,6 +117,7 @@ def _tool_preflight(args: dict[str, Any]) -> dict[str, Any]:
         if args.get(k)
     }
     result = pf.probe(known)
+    result["environment"]["scientific_python"] = pf.check_scientific_python(_sci_python())
     work_dir = args.get("work_dir")
     if work_dir:
         rs = _mod("run_state")
@@ -140,7 +141,9 @@ def _tool_get_run_state(args: dict[str, Any]) -> dict[str, Any]:
         state = rs.init_state(work_dir)
     else:
         state = rs.load_state(work_dir)
+    rs._check_project(state, work_dir)
     out = {
+        "stale_phases": rs.stale_phases(state),
         "state_path": str(rs.state_path(work_dir)),
         "gate_approvals": _gate_summary(state, species=species),
         "state": state,
@@ -153,6 +156,69 @@ def _tool_get_run_state(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _phase_script(phase, script=None):
+    """Read the scripts lists from the bundled manifest's restricted YAML subset."""
+    phases = {}
+    current = None
+    reading = False
+    for line in _skill_path("opus-et-warp", "scripts", "manifest.yml").read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if match := re.fullmatch(r'  "?([A-Za-z0-9.]+)"?:', line):
+            current = phases.setdefault(match[1], [])
+            reading = False
+        elif line.startswith("    ") and not line.startswith("      "):
+            reading = line.strip() == "scripts:"
+        elif reading and current is not None and line.startswith("      - "):
+            current.append(line[8:].strip())
+    # validate.sh defines the individual M phases outside the manifest.
+    for subphase, name in zip("abcde", phases["M"]):
+        phases["M" + subphase] = [name]
+    choices = phases.get(phase, [])
+    if script is None and len(choices) == 1:
+        script = choices[0]
+    if phase == "6c" and script == "tm_pilot.slurm":
+        return script
+    if not script or script not in choices or script not in _mod("guard_sbatch").SCRIPT_REQUIRED_GATES:
+        raise ValueError(f"Expected a manifest script for phase {phase}: {choices}")
+    return script
+
+
+def _tool_next_action(args):
+    rs = _mod("run_state")
+    work = Path(args["work_dir"]).resolve()
+    state = rs.load_state(work) if rs.state_path(work).exists() else rs.new_state(work)
+    rs._check_project(state, work)
+    phase = args["phase"]
+    script = _phase_script(phase, args.get("script"))
+    joint = script == "warp_m_refine.slurm"
+    species = rs.normalize_species(args.get("species"))
+    if not species and phase not in rs.SHARED_PHASES and not joint:
+        return {"phase": phase, "next_action": "select_species"}
+    tracked = "tm_pilot" if script == "tm_pilot.slurm" else phase
+    key = "M" if joint else rs.phase_key(tracked, species)
+    gates = _mod("guard_sbatch").SCRIPT_REQUIRED_GATES[script]
+    return rs.next_action(state, key, gates, species, joint=joint)
+
+
+def _review_inputs(state, args, species):
+    rs = _mod("run_state")
+    skill = args.get("skill_dir")
+    default = _skill_path("opus-et-warp")
+    work = Path(state["project"]["work_dir"])
+    if not skill and not (work / state["project"].get("pipeline_conf", "pipeline.conf")).is_file() and (default / "pipeline.conf").is_file():
+        skill = default
+    return rs.checkpoint_inputs(state, args["gate"], species, skill_dir=skill,
+                                species_conf=args.get("species_conf"))
+
+
+def _evidence(args):
+    evidence = args.get("evidence", {})
+    if set(evidence) & {"gate", "decision", "phase", "species", "confirmation", "reviewed_inputs"}:
+        raise ValueError("Checkpoint evidence contains reserved fields")
+    return evidence
+
+
 def _tool_open_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
     rs = _mod("run_state")
     work_dir = args["work_dir"]
@@ -160,7 +226,8 @@ def _tool_open_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
     sp = None if args["gate"] in rs.SHARED_GATES else species
     key = rs.phase_key(args["next_phase"], sp)
     with rs.edit_state(work_dir) as state:
-        rs.open_checkpoint(state, args["gate"], args["next_phase"], species=sp)
+        rs.record_checkpoint(state, args["gate"], "pending", args["next_phase"], species=sp,
+                             reviewed_inputs=_review_inputs(state, args, sp))
     path = rs.state_path(work_dir)
     out = {
         "state_path": str(path),
@@ -183,7 +250,7 @@ def _tool_record_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
     sp = None if args["gate"] in rs.SHARED_GATES else species
     with rs.edit_state(work_dir) as state:
         rs.record_checkpoint(state, args["gate"], "pending", args.get("next_phase"),
-                             species=sp, **args.get("evidence", {}))
+                             species=sp, reviewed_inputs=_review_inputs(state, args, sp), **_evidence(args))
     return _checkpoint_result(args, state)
 
 
@@ -526,6 +593,28 @@ def _parse_sbatch_job_id(stdout: str) -> str:
     raise RuntimeError(f"Could not parse SLURM job ID from sbatch output: {text!r}")
 
 
+def _check_submission_inputs(state, inputs, gates, species, joint):
+    """Apply the same checks after validation and when reserving the request."""
+    rs = _mod("run_state")
+    if state.get("demo_replay"):
+        raise ValueError("Replay mode prohibits submission")
+    if rs.changed_inputs(inputs):
+        raise ValueError("Submission inputs changed during validation")
+    labels = state["project"].get("species", []) if joint else [species]
+    for gate in gates:
+        if not labels or any(not rs.gate_approved(state, gate, label) for label in labels):
+            raise ValueError(f"Missing current approval for {gate}")
+        for label in labels:
+            reviewed = rs.latest_checkpoint(state, gate, label).get("reviewed_inputs", {})
+            for kind, item in reviewed.items():
+                # Joint M reads a single job config but every participant's
+                # own reviewed config must still be current (checked above).
+                if joint and kind == "species" and label != species:
+                    continue
+                if inputs.get(kind) != item:
+                    raise ValueError(f"Job {kind} differs from the reviewed configuration for {gate}")
+
+
 def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     rs = _mod("run_state")
     guard = _mod("guard_sbatch")
@@ -536,13 +625,11 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     phase = str(args["phase"])
     species = rs.normalize_species(args.get("species"))
     skill_dir = Path(args["skill_dir"]).resolve() if args.get("skill_dir") else _skill_path("opus-et-warp")
-    script_arg = str(args["script"])
-    script_path = Path(script_arg)
-    if not script_path.is_absolute():
-        if (skill_dir / "scripts" / script_arg).is_file():
-            script_path = skill_dir / "scripts" / script_arg
-        else:
-            script_path = (work_dir / script_arg).resolve()
+    supplied = Path(args["script"])
+    name = _phase_script(phase, supplied.name)
+    script_path = skill_dir / "scripts" / name
+    if supplied != Path(name) and (work_dir / supplied).resolve() != script_path.resolve():
+        raise ValueError("Script must match the configured skill_dir/scripts path")
     if not script_path.is_file():
         raise FileNotFoundError(f"SLURM script not found: {script_path}")
 
@@ -550,6 +637,8 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     if not conf.is_absolute():
         conf = work_dir / conf
     declared = guard._parse_single_conf_scalar(conf, "TM_LABEL") if conf.is_file() else None
+    if phase not in rs.SHARED_PHASES and name != "warp_m_refine.slurm" and not declared:
+        raise ValueError("Missing TM_LABEL in the species configuration")
     if species and declared != species:
         raise ValueError("species must match the TM_LABEL in the job species configuration")
     species = species or declared
@@ -584,12 +673,18 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     joint = script_path.name == "warp_m_refine.slurm"
     tracked_phase = "tm_pilot" if script_path.name == "tm_pilot.slurm" else phase
     key = "M" if joint else rs.phase_key(tracked_phase, species)
+    inputs = rs.fingerprint(pipeline=skill_dir / "pipeline.conf", script=script_path,
+                            species=conf if phase not in rs.SHARED_PHASES and conf.is_file() else None)
+    # Keep the request identity stable when contents change so that a
+    # retry cannot silently turn into another GPU submission.
     signature = json.dumps([key, argv], separators=(",", ":"))
     request = args.get("request_id") or hashlib.sha256(signature.encode()).hexdigest()
     prior = (rs.load_state(work_dir).get("submissions", {}).get(request)
              if rs.state_path(work_dir).exists() else None)
     if prior and prior["signature"] != signature:
         raise ValueError("request_id already used for a different submission")
+    if prior and prior.get("inputs") != inputs:
+        raise ValueError("Submission inputs changed or lack provenance. Reconcile the old job before a new request_id.")
     if not prior or args.get("dry_run"):
         # 1. Always enforce guard_sbatch (demo_replay, ChimeraX local-only, human gates).
         guard_res = guard.evaluate_hook({
@@ -607,29 +702,31 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
                 f"sbatch blocked ({guard_res.get('decision')}): {guard_res.get('reason', 'guard rejected submission')}"
             )
 
-        # 2. Validate phase readiness unless explicitly skipped.
-        validation = None
-        if not args.get("skip_validate", False):
-            val_args: dict[str, Any] = {
-                "phase": phase,
-                "work_dir": str(work_dir),
-                "assume_env": True,
-            }
-            if species_conf:
-                val_args["species_conf"] = str(species_conf)
-            val_args["pipeline_conf"] = str(skill_dir / "pipeline.conf")
-            if args.get("pipeline_conf") and Path(args["pipeline_conf"]).resolve() != skill_dir / "pipeline.conf":
-                raise ValueError("Validate the same pipeline.conf that the submitted script will source")
-            if not species_conf and conf.is_file():
-                val_args["species_conf"] = str(conf)
-            if phase == "5c" and script_path.name == "warp_geometry_qc.slurm":
-                val_args["before_submit"] = True
-            validation = _tool_validate_phase(val_args)
-            if validation["returncode"] != 0:
-                checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
-                failures = [c.get("message", "") for c in (checks or []) if c.get("status") == "fail"]
-                detail = "; ".join(failures[:5]) or validation.get("stderr") or f"validate.sh exited {validation['returncode']}"
-                raise RuntimeError(f"Phase {phase} validation failed: {detail}")
+        # Validate the exact configuration used by the job, including dry runs.
+        val_args: dict[str, Any] = {
+            "phase": phase,
+            "work_dir": str(work_dir),
+            "assume_env": True,
+        }
+        if species_conf:
+            val_args["species_conf"] = str(species_conf)
+        val_args["pipeline_conf"] = str(skill_dir / "pipeline.conf")
+        if args.get("pipeline_conf") and Path(args["pipeline_conf"]).resolve() != skill_dir / "pipeline.conf":
+            raise ValueError("Validate the same pipeline.conf that the submitted script will source")
+        if not species_conf and conf.is_file():
+            val_args["species_conf"] = str(conf)
+        if phase == "5c" and script_path.name == "warp_geometry_qc.slurm":
+            val_args["before_submit"] = True
+        validation = _tool_validate_phase(val_args)
+        if validation["returncode"] != 0:
+            checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
+            failures = [c.get("message", "") for c in (checks or []) if c.get("status") == "fail"]
+            detail = "; ".join(failures[:5]) or validation.get("stderr") or f"validate.sh exited {validation['returncode']}"
+            raise RuntimeError(f"Phase {phase} validation failed: {detail}")
+
+        state = rs.load_state(work_dir)
+        rs._check_project(state, work_dir)
+        _check_submission_inputs(state, inputs, guard.SCRIPT_REQUIRED_GATES[name], species, joint)
 
     if args.get("dry_run", False):
         return {
@@ -638,6 +735,7 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
             "species": species,
             "argv": argv,
             "command_line": command_line,
+            "inputs": inputs,
             "guard": guard_res,
             "validation": validation,
         }
@@ -647,12 +745,17 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     with rs.edit_state(work_dir) as state:
         submissions = state.setdefault("submissions", {})
         fresh = request not in submissions
+        if fresh:
+            _check_submission_inputs(state, inputs, guard.SCRIPT_REQUIRED_GATES[name], species, joint)
         if fresh and joint:
             running = state["phases"].get(key, {}).get("status") == "running"
             pending = any(entry.get("joint") and not entry.get("job_id") for entry in submissions.values())
             if running or pending:
                 raise ValueError("A joint M refinement is running or awaiting scheduler confirmation")
-        intent = submissions.setdefault(request, {"signature": signature, "token": uuid.uuid4().hex})
+        intent = submissions.setdefault(request, {"signature": signature, "token": uuid.uuid4().hex,
+                                                 "inputs": inputs, "phase": key, "host": HOST})
+        if intent.get("inputs") != inputs:
+            raise ValueError("Submission inputs changed. Reconcile the original request.")
         if signature != intent["signature"]:
             raise ValueError("request_id already used for a different submission")
         token = intent["token"]
@@ -660,8 +763,6 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
         if joint:
             intent["joint"] = True
         participants = intent.setdefault("participants", sorted(state["project"].get("species", []))) if joint else []
-        if fresh and any(not rs.gate_approved(state, "refine", label) for label in participants):
-            raise ValueError("Joint M requires refine approval for every participating species")
     argv[2:2] = [f"--comment=opus-{token}", f"--output=logs/opus_{token}_%j.out",
                  f"--error=logs/opus_{token}_%j.err"]
     if not fresh and not job_id:
@@ -678,7 +779,12 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     # 3. Ensure logs/ exists and submit.
     (work_dir / "logs").mkdir(parents=True, exist_ok=True)
     if fresh:
-        proc = _run_cmd(argv, cwd=work_dir, timeout=60)
+        # With --export=ALL, inherited values can supersede explicit exports.
+        job_env = dict(os.environ)
+        job_env.update(item.split("=", 1) for item in exports[1:])
+        if not species_conf:
+            job_env.pop("SPECIES_CONF", None)
+        proc = _run_cmd(argv, cwd=work_dir, env=job_env, timeout=60)
         if proc.returncode != 0:
             raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f"sbatch exited {proc.returncode}")
         job_id = _parse_sbatch_job_id(proc.stdout)
@@ -696,7 +802,7 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
                 "running",
                 species=None if joint else species,
                 job_ids=job_ids,
-                script=script_path.name,
+                script=script_path.name, inputs=inputs, request_id=request,
                 **({"participants": participants} if joint else {}),
             )
 
@@ -867,6 +973,14 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "opus_next_action",
+        "description": "Read-only recommendation for a proposed phase from recorded jobs, approvals and input freshness. Never authorizes submission.",
+        "inputSchema": {"type": "object", "properties": {
+            "work_dir": {"type": "string"}, "phase": {"type": "string"},
+            "species": {"type": "string"}, "script": {"type": "string", "description": "Required basename for grouped phases."}},
+            "required": ["work_dir", "phase"], "additionalProperties": False},
+    },
+    {
         "name": "opus_get_run_state",
         "description": "Read .opus_run_state.json and summarize gate approvals (Gates 0-4 + tm_params), optionally scoped to one species.",
         "inputSchema": {
@@ -887,6 +1001,8 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "work_dir": {"type": "string"},
+                "skill_dir": {"type": "string", "description": "WARP directory containing the pipeline.conf under review."},
+                "species_conf": {"type": "string", "description": "Species configuration under review."},
                 "gate": {"type": "string", "enum": GATE_ENUM},
                 "next_phase": {"type": "string", "description": "Phase id parked at this gate (e.g. '1', '6', '7', '8c', 'M')."},
                 "species": {"type": "string", "description": "Optional species label for species-scoped gates (tm_params, picks_qc, state_selection, refine)."},
@@ -902,6 +1018,8 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "work_dir": {"type": "string"},
+                "skill_dir": {"type": "string", "description": "WARP directory containing the pipeline.conf under review."},
+                "species_conf": {"type": "string", "description": "Species configuration under review."},
                 "gate": {"type": "string", "enum": GATE_ENUM},
                 "decision": {"type": "string", "enum": ["approved", "rejected", "pending"]},
                 "next_phase": {"type": "string", "description": "Optional next phase id to move to 'ready' (approved) or 'checkpoint'."},
@@ -1109,7 +1227,6 @@ TOOLS: list[dict[str, Any]] = [
                 "gres": {"type": "string", "description": "Optional SLURM --gres override (e.g. 'gpu:4')."},
                 "extra_exports": {"type": "object", "description": "Optional extra key=value --export overrides (e.g. FIXED_SUBSET_LABEL)."},
                 "request_id": {"type": "string", "description": "Stable logical submission ID. Reuse on retry; use a new ID for an intentional new run."},
-                "skip_validate": {"type": "boolean", "default": False},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["work_dir", "phase", "script"],
@@ -1143,6 +1260,7 @@ TOOLS: list[dict[str, Any]] = [
 HANDLERS = {
     "opus_preflight": _tool_preflight,
     "opus_get_run_state": _tool_get_run_state,
+    "opus_next_action": _tool_next_action,
     "opus_open_checkpoint": _tool_open_checkpoint,
     "opus_record_checkpoint": _tool_record_checkpoint,
     "opus_exclude_tomostar": _tool_exclude_tomostar,
@@ -1167,7 +1285,7 @@ HANDLERS = {
 # JSON-RPC 2.0 / MCP dispatcher
 # ---------------------------------------------------------------------------
 
-CLUSTER_TOOLS = {"opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
+CLUSTER_TOOLS = {"opus_next_action", "opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
                  "opus_record_checkpoint", "opus_exclude_tomostar", "opus_validate_phase",
                  "opus_diagnose_job", "opus_submit_phase", "opus_poll_jobs", "opus_tm_auto_tune",
                  "opus_train", "opus_analyze", "opus_check_geometry"}
@@ -1306,18 +1424,24 @@ class Session:
             sp_flag = f" --species {species}" if species else ""
             raise ValueError("This client cannot request human confirmation. Open the checkpoint and "
                              f"have the scientist run run_state.py confirm WORK_DIR GATE{sp_flag} in a terminal.")
-        latest = next((c for c in reversed(state["checkpoints"])
-                       if rs._checkpoint_matches(c, args["gate"], species)), {})
+        latest = rs.latest_checkpoint(state, args["gate"], species)
+        args = dict(args, evidence=_evidence(args))
+        reviewed = _review_inputs(state, args, species)
         if latest.get("decision") == "pending":
-            args = dict(args)
+            if "reviewed_inputs" in latest:
+                previous = latest["reviewed_inputs"]
+                if rs.changed_inputs(previous) or ((args.get("skill_dir") or args.get("species_conf")) and previous != reviewed):
+                    raise ValueError("Configuration changed. Reopen the checkpoint for review.")
+                reviewed = previous
             if "next_phase" not in args and "phase" in latest:
                 args["next_phase"] = latest["phase"]
             prior_evidence = {k: v for k, v in latest.items()
-                              if k not in ("gate", "decision", "phase", "species", "confirmation")}
+                              if k not in ("gate", "decision", "phase", "species", "confirmation", "reviewed_inputs")}
             args["evidence"] = dict(prior_evidence, **args.get("evidence", {}))
+        args["reviewed_inputs"] = reviewed
         key = "gate-" + uuid.uuid4().hex
         self.pending[key] = (req_id, args, rs.gate_generation(state, args["gate"], species))
-        detail = {k: args[k] for k in ("gate", "species", "decision", "next_phase", "evidence") if k in args}
+        detail = {k: args[k] for k in ("gate", "species", "decision", "next_phase", "evidence", "reviewed_inputs") if k in args}
         return {"jsonrpc": "2.0", "id": key, "method": "elicitation/create", "params": {
             "message": f"Record this scientific decision on {HOST} for {work_dir}?\n" + json.dumps(detail, indent=2),
             "requestedSchema": {"type": "object", "properties": {
@@ -1341,7 +1465,7 @@ class Session:
             species = None if args["gate"] in rs.SHARED_GATES else rs.normalize_species(args.get("species"))
             state = rs.confirm_gate(
                 args["work_dir"], args["gate"], args["decision"], args.get("next_phase"),
-                args.get("evidence", {}), generation, reviewer.strip(), "mcp_elicitation",
+                dict(args["evidence"], reviewed_inputs=args["reviewed_inputs"]), generation, reviewer.strip(), "mcp_elicitation",
                 species=species)
             return _tool_result(req_id, _checkpoint_result(args, state))
         except Exception as exc:

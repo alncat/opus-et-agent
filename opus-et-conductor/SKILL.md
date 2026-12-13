@@ -46,6 +46,12 @@ Use `with run_state.edit_state(work_dir) as state:` for updates shared across se
 (These are the allowed `status` values, in `PHASE_STATUSES`.)
 
 ## Per-phase loop (between checkpoints)
+Call `opus_next_action` with phase, species and, for grouped phases, script basename.
+Its recommendation never authorizes submission. Check `opus_get_run_state.stale_phases`
+before reuse. Preserve outputs and reopen affected gates using the submission's
+`skill_dir` and `species_conf`. Resolve `environment.scientific_python.unavailable`
+before using affected tools.
+
 For each phase from `opus-et-warp/scripts/manifest.yml` (skip phases marked
 `optional: true` unless the user opts in — e.g. Phase 8a's density-shaped training
 mask, since 8b auto-creates a default sphere):
@@ -67,15 +73,13 @@ mask, since 8b auto-creates a default sphere):
 6. Advance.
 
 ## Checkpoints
-Human gates: 0 setup, 1 alignment QC, `tm_params` TM-parameter selection (before Phase 6),
-2 picks QC, 3 state selection, 4 refine sign-off. See references/gate_protocols.md; the
-`opus-et-status` Run tab shows which gate is open and what it is waiting on. Gates
-0/1/2/3/4 are implemented (Gate 1 runs a parallel slice-preview QC Workflow, one agent per
-tomogram; Gate 4 = half-map split + molecule mask + gold-standard FSC sign-off, via
-`train_opuset_fixed.slurm` / `gen_mask_from_map.py` / `compute_fsc.py`). M refinement after
-Gate-4 sign-off is also **implemented** — it's the non-optional manifest `M` phase
-(`warp_m_setup/create_species/refine/update_mask/export.slurm`) that the per-phase loop drives,
-and it has been run to convergence on the demo data. The `tm_params` gate supports parameter sweeps via `opus_tm_auto_tune` and mask sizing via `tm_auto_mask.py`.
+Follow [gate protocols](./references/gate_protocols.md) for setup (0), alignment QC (1),
+`tm_params`, picks QC (2), state selection (3) and refinement sign-off (4).
+Track pending reviews in the dashboard. Gate 1 uses parallel slice previews per tomogram.
+Use `opus_tm_auto_tune` and `tm_auto_mask.py` before full matching.
+Gate 4 requires a half-map split, molecule mask and gold-standard FSC
+(`train_opuset_fixed.slurm`, `gen_mask_from_map.py`, `compute_fsc.py`).
+After sign-off, run mandatory phase M through the manifest.
 
 ## Multiple species (same tomograms, different templates)
 Template matching onward is namespaced by `TM_LABEL`, so several species share one
