@@ -116,20 +116,21 @@ sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/convert_pytom_to_
 # Verify in pipeline.conf: COORDS_ANGPIX matches the converted STAR coordinates.
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_export_particles.slurm"
 
-# Phase 8: OPUS-ET training (sub-phases: 8a mask → 8b grad → 8c fixed)
+# Phase 8: OPUS-ET training (sub-phases: 8a mask → 8b grad → 8c direct reconstruction)
 # All variables are in pipeline.conf + species.conf — no per-script editing needed.
 # Verify in species.conf: TM_LABEL, ZDIM, NUM_EPOCHS, BATCH_SIZE,
 #   SUBTOMO_BOX_SIZE, TEMPLATERES, MASK_SOFT_EDGE, MASK_RADIUS_FRACTION
 # Verify in pipeline.conf: NUM_GPUS
-# Before Phase 8c, complete Gate 3 and split the selected STAR into two disjoint halves
-# (see settings.md item 25); pass each half explicitly below.
 # Phase 8b auto-creates a fallback sphere mask if TRAINING_MASK_MRC is missing.
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/gen_training_mask.slurm"  # Phase 8a — optional explicit mask
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/train_opuset.slurm"        # Phase 8b — heterogeneity
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=1,STAR_FILE_OVERRIDE=/absolute/path/sel_subset1.star "$SKILL_DIR/scripts/train_opuset_fixed.slurm"
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=2,STAR_FILE_OVERRIDE=/absolute/path/sel_subset2.star "$SKILL_DIR/scripts/train_opuset_fixed.slurm"
-# Wait for both jobs before Phase 8d; complete Gate 4 and create/verify M_MASK afterward.
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/prepare_m_halfmaps.slurm"    # Phase 8d — link half-maps; optional threshold mask
+# Complete analysis and Gate 3. Export ANALYZE_EPOCH and SELECT_CLUSTERS.
+sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/select_state.slurm"
+# Wait for selection. Use M_SELECTION_STAR for a pre-existing selection.
+sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",ANALYZE_EPOCH="${ANALYZE_EPOCH:?set reviewed epoch}" "$SKILL_DIR/scripts/reconstruct_m_halfmaps.slurm"
+# After successful reconstruction, verify the bundle and make the M mask.
+sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/prepare_m_halfmaps.slurm"
+# Complete Gate 4 before creating the species.
 ```
 
 **For detailed per-phase commands:** read `references/phases.md`

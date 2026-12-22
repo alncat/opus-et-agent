@@ -205,32 +205,13 @@ head -3 warp_tiltseries/tiltstack/TS_XXX/TS_XXX.tlt  # first 3 to compute step
 ```
 Blank `TILT_RANGE` / `TILT_STEP` are auto-detected from `.tlt` files; verify them before training.
 
-### Fixed-mode reuses a stale pose pkl / deep_split for a changed selection
-- **Symptom**: all torchrun ranks exit 1 with `PoseTracker.load` asserting `Input rotations have shape (Nold,3,3) but expected (Nnew,3,3)`. The `.out` shows only `FAILED (exit code 1)` with **no traceback**
-- **Cause**: `train_opuset_fixed.slurm` generated the pose pkl only `if [ ! -f ]`, so re-running fixed-mode for a NEW selection at the same `TM_LABEL` path silently reused the PREVIOUS selection's pose pkl (different particle count)
-- **Fix** (already in the script): regenerate the pose pkl AND drop `deep_split.pkl` whenever the star is newer than them
-- **Diagnostic rule**: torchrun "all ranks exit 1, no stdout traceback" → the assert traceback goes to the job `.err` HEAD, not `.out`. Read the `.err` HEAD first
+### Phase 8c stops on mismatched particles or stale outputs
 
-### Fixed-mode per-rank tmp maps are DDP-synchronized — they are IDENTICAL, not partials
-- **Myth**: `tmp<rank>.mrc` (`tmp0.mrc`..`tmp3.mrc` for 4 GPUs) are per-rank partial half-maps that need to be summed/averaged into the real half-map
-- **Verified fact**: each `tmp<rank>.mrc` is already the COMPLETE half-map — DDP synchronizes them across ranks. `corr(tmp0, tmp1) = 1.0`, `max|tmp0 - tmp1| ~ 1e-6`
-- **Fix**: use `tmp0.mrc` directly as the half-map; `prepare_m_halfmaps.slurm` already links `tmp0` correctly. Do NOT sum/mean the ranks believing they're partials — meaning them is a harmless no-op (identical inputs), but it signals a wrong mental model of the DDP output and wastes a step
-
-### species.conf per-run overrides must respect an already-exported env var
-- **Symptom**: two fixed-mode jobs submitted with `--export=...,FIXED_SUBSET_LABEL=1` and `FIXED_SUBSET_LABEL=2` both silently process subset1 — subset2's log shows `..._subset1.star` / `fixed_subset1`
-- **Cause**: `species.conf` sets `FIXED_SUBSET_LABEL=1` as a hardcoded default. Sourcing `species.conf` AFTER the SLURM `--export` clobbers the exported value back to `1` for every job
-- **Fix**: any per-run override in `species.conf` MUST use the env-respecting form so an already-exported value wins:
-  ```bash
-  # WRONG — clobbers --export=...,FIXED_SUBSET_LABEL=2
-  FIXED_SUBSET_LABEL=1
-  # CORRECT — keeps the exported value if set, defaults to 1 otherwise
-  FIXED_SUBSET_LABEL="${FIXED_SUBSET_LABEL:-1}"
-  ```
-- Same class of bug as the CTF/angpix override traps — any config file sourced after job submission is a clobber hazard for every var it (re)assigns unconditionally
-
----
-
-## Script Design Patterns
+Confirm the training directory, original particle STAR, 3DCTFs, selected image paths
+and epoch. Keep the full pose checkpoint in its original order. If a selection
+or fitted frame changes, use a new `M_RECON_DIR`. If only the mask changes, rerun
+8d and review its overlay. The legacy fixed training script is separate from the
+species pipeline.
 
 ### Canonical tilt series loop — always use tomostar files as source
 
@@ -323,8 +304,7 @@ SLURM wrapper calls the Python script with `--jobs N` to set pool size.
 
 ## Resuming after a failed or killed job
 
-The one place that needs explicit thought is `train_opuset` /
-`train_opuset_fixed`: without `--load <weights.N.pkl>`, the script restarts
+The one place that needs explicit thought is `train_opuset`: without `--load <weights.N.pkl>`, the script restarts
 from epoch 0 and discards prior progress. Edit the script to add `--load`
 before re-submitting.
 

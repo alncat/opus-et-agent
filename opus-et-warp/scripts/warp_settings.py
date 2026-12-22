@@ -372,6 +372,8 @@ def main():
     d.add_argument('frames')
     d.add_argument('alignment_angpix', type=float)
     d.add_argument('volumes', nargs='+')
+    d.add_argument('--inputs-only', action='store_true',
+                   help='Validate Phase 3.5 inputs before writing updated dimensions')
     k = sub.add_parser('contract')
     k.add_argument('frames')
     k.add_argument('angpix', type=float)
@@ -426,6 +428,10 @@ def main():
             print(validate_target(args.frames, args.alignment_angpix))
         elif args.command == 'validate-alignment':
             print(validate_alignment(args.settings, args.frames, args.alignment_angpix))
+        elif args.command == 'check-dimensions' and args.inputs_only:
+            validate_alignment(args.settings, args.frames, args.alignment_angpix)
+            voxel, dims = volume_dimensions(args.volumes, args.alignment_angpix)
+            print('AreTomo dimensions {} at {:.6g} A/px'.format(dims, voxel))
         elif args.command == 'check-dimensions':
             actual, expected = check_dimensions(args.settings, args.frames,
                                                 args.alignment_angpix, args.volumes)

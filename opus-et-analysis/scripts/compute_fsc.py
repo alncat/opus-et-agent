@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Masked gold-standard FSC between two independent half-maps (Gate-4 QC).
+"""Masked Fourier shell correlation between two half-maps.
 
-A fixed-mode run produces two independent half-maps; the Fourier Shell
-Correlation (FSC) between them is the standard resolution estimate. A soft
+When poses or selection share a model, report this as an internal consistency
+check. Gold-standard interpretation requires independent refinement. A soft
 *sphere* mask, however, induces a spurious high-frequency FSC rise (the sphere
 itself is band-limited and correlates with itself at high frequency), which
 inflates the apparent first-crossing resolution. Masking with a mask that
@@ -10,10 +10,7 @@ follows the actual density (see gen_mask_from_map.molecule_mask) removes most
 of that artifact. For the residual, `fsc_corrected` applies the RELION
 high-resolution noise-substitution correction: phases beyond a cutoff are
 randomized, the same mask re-applied, and the mask-only correlation subtracted
-off — this is on by default in the CLI (`--no-phase-randomize` to skip). The
-corrected 0.143 resolution is the honest number; the high-frequency detail is
-not needed here anyway, since only a low-resolution map is imported into M,
-which refines from there.
+off — this is on by default in the CLI (`--no-phase-randomize` to skip). The correction addresses masking artifacts only.
 
 The numerical core (fsc_curve, resolution_at, phase_randomize, fsc_corrected)
 is numpy-only and unit-tested;
@@ -352,8 +349,7 @@ def main():
               f"({r['rand_freq']:.4f} cyc/px)")
         print(f"FSC=0.143 (masked / corrected): {res143_m:.2f} / {res143:.2f} A")
         print(f"FSC=0.5   (masked / corrected): {res5_m:.2f} / {res5:.2f} A")
-        print("Report the corrected 0.143 resolution; it strips the mask-induced "
-              "high-frequency correlation.")
+        print("Phase randomization corrects for mask-induced correlation.")
     else:
         res143, res5 = res143_m, res5_m
         _write_tsv(tsv, freq, fsc, apix)
@@ -362,8 +358,10 @@ def main():
         print(f"wrote {png}")
         print(f"FSC=0.143 resolution (first crossing): {res143:.2f} A")
         print(f"FSC=0.5   resolution (first crossing): {res5:.2f} A")
-        print("Note: any FSC rise after the first sub-threshold crossing is a "
-              "mask artifact, not real high-resolution signal.")
+        print("Inspect any high-frequency rise for mask artifacts.")
+    print("For shared-model poses or selection, treat FSC as diagnostic. "
+          "Gold-standard resolution requires independent refinement. "
+          "For Phase 8c, only interpret crossings below the Fourier taper.")
 
 
 if __name__ == "__main__":

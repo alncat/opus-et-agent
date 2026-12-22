@@ -1,4 +1,4 @@
-"""Contract tests for the 27 SLURM scripts and the manifest that drives them.
+"""Contract tests for the SLURM scripts and the manifest that drives them.
 
 The conductor submits every phase as `sbatch --export=ALL,SKILL_DIR=$(pwd)
 scripts/<name>` and reads the result from `logs/<name>_<jobid>.out`. A script
@@ -6,6 +6,7 @@ that drifts from that contract does not fail loudly -- it runs with the wrong
 config, or writes its log somewhere the dashboard cannot find. These checks
 run with no cluster and no toolchain.
 """
+import runpy
 import py_compile
 import re
 import subprocess
@@ -20,27 +21,7 @@ PY = sorted(SCRIPTS.glob("*.py"))
 
 
 def _manifest():
-    """manifest.yml has one shape -- phases -> fields -> scalars or lists --
-    and validate.sh parses it with a bash function, so this stays in step
-    with that rather than pulling in a YAML library for one test."""
-    phases, phase, field = {}, None, None
-    for raw in (SCRIPTS / "manifest.yml").read_text().splitlines():
-        line = raw.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        body = line.strip()
-        if indent == 2 and body.endswith(":"):
-            phase = body[:-1].strip('"'); phases[phase] = {}; field = None
-        elif indent == 4 and phase is not None:
-            key, _, val = body.partition(":")
-            val = val.strip().strip('"')
-            phases[phase][key] = val if val else []
-            field = key if not val else None
-        elif indent == 6 and field is not None and body.startswith("- "):
-            phases[phase][field].append(body[2:].strip().strip('"'))
-    assert phases, "manifest.yml parsed to nothing"
-    return phases
+    return runpy.run_path(str(SCRIPTS / "phase_manifest.py"))["load_manifest"]()
 
 
 @pytest.mark.parametrize("script", [s.name for s in SLURM] + ["validate.sh"])
@@ -118,21 +99,16 @@ def test_species_conf_sourcing_matches_the_manifest():
 
 
 def test_every_slurm_script_is_reachable():
-    """A script nothing refers to is one the conductor can never submit and
-    validate.sh can never check. Three things may legitimately name a script:
-    a manifest phase (the per-phase loop submits it), the gate protocols (a
-    human-gate tool such as analyze_opuset / select_state, run at Gate 3
-    rather than as a phase), or validate.sh itself (its built-in fallback for
-    the M sub-phases checked by validate.sh)."""
-    listed = {s for spec in _manifest().values() for s in spec.get("scripts", [])}
-    gate_tools = (SKILL.parent / "opus-et-conductor" / "references"
-                  / "gate_protocols.md").read_text()
-    fallback = (SKILL / "validate.sh").read_text()
-    unreachable = sorted(s.name for s in SLURM
-                         if s.name not in listed
-                         and s.name not in gate_tools
-                         and s.name not in fallback)
-    assert not unreachable, unreachable
+    listed = {s for spec in _manifest().values() for s in spec["scripts"]}
+    assert listed == {s.name for s in SLURM}
+
+
+@pytest.mark.parametrize("field", ["required_gates", "checks", "exclusions"])
+def test_missing_policy_fails_closed(tmp_path, field):
+    bad = tmp_path / "manifest.yml"
+    bad.write_text((SCRIPTS / "manifest.yml").read_text().replace(f"    {field}:", "    typo:", 1))
+    with pytest.raises(ValueError, match="typo"):
+        runpy.run_path(str(SCRIPTS / "phase_manifest.py"))["load_manifest"](bad)
 
 
 @pytest.mark.parametrize("script", [s.name for s in SLURM])

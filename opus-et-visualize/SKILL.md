@@ -37,7 +37,7 @@ conformational state, via ChimeraX + ArtiaX.
 - Optional per-particle `labels.pkl` from `opus-et-analysis` k-means (color by state).
 - `--coords-angpix`: pixel size of the star coordinates.
 
-## Convention landmine — DEFUSE FIRST (spec §7.1)
+## Verify the ArtiaX and RELION conventions on one particle
 ArtiaX vs RELION angle + pixel-size conventions are the top risk. Before rendering
 thousands, validate ONE particle:
 1. `particle_transform(row, tomo_angpix)` gives `[R|t]` in Å for particle N after `reconcile_coords` applies RELION origin shifts.

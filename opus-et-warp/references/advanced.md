@@ -9,56 +9,18 @@ Set the absolute exported `SKILL_DIR` and configure the run as described in
 
 After exporting particles from WARP, use MTools for iterative refinement.
 
-### Prerequisites: half maps from OPUS-ET fixed mode
+### Prerequisites for species creation
 
-`create_species` needs input half maps (`half1.mrc` and `half2.mrc`, or any
-user-supplied paths). After M refinement, MCore writes species-prefixed half
-maps such as `<species>_half1.mrc` and `<species>_half2.mrc`. The skill can
-produce initial half maps by
-training **two OPUS-ET fixed-mode runs**, one on each half-set of the Gate-3 selected
-particles:
-
-```bash
-# 1. Split the selected STAR into the two halves (rlnRandomSubset = 1, 2)
-dsdsh convert_star sel_ribo.star $OUTPUT_ANGPIX --subset-label 1
-dsdsh convert_star sel_ribo.star $OUTPUT_ANGPIX --subset-label 2
-# → sel_ribo_subset1.star, sel_ribo_subset2.star
-# Pass each via STAR_FILE_OVERRIDE with FIXED_SUBSET_LABEL=1 or 2.
-
-# 2. Train fixed-mode (encoder-free, single homogeneous average) on each half.
-#    See "OPUS-ET Subtomogram Averaging (Fixed Latent Code)" below for the
-#    exact command. Run it twice — once per subset STAR, with different -o.
-#    The reconstructed volume from each run is your half-map.
-```
-
-M accepts half-maps at any pixel size — `create_species --angpix_resample`
-handles the resampling on import, so you can pass the OPUS-ET volumes
-directly without pre-resampling.
-
-**Mask:** M requires a *thresholded* mask shaped to the molecule, not a sphere
-mask — `create_species` rejects loose sphere masks because they let too much
-solvent noise into the FSC calculation. Generate one by thresholding a
-half-map (or the consensus average) at a contour where the protein density is
-cleanly separated from solvent, then dilate slightly with a soft edge:
-
-```bash
-# Pick <threshold> by inspecting the half-map in ChimeraX / 3dmod
-# (same procedure as warp_m_update_mask.slurm). Then build the mask, e.g.:
-relion_mask_create \
-    --i half1.mrc \
-    --o mask.mrc \
-    --ini_threshold <threshold> \
-    --extend_inimask 2 \
-    --width_soft_edge 4
-```
-
-`gen_sphere_mask.slurm` / `gen_training_mask.slurm` produce sphere masks for
-template matching and for the OPUS-ET training loss; **don't reuse them as
-M's `--mask`**.
+Use [workflow §8.6](workflow.md#86-direct-reconstruction-for-m). Phase 8c uses
+the selected STAR, the matching epoch pose checkpoint, subtomograms and 3DCTFs
+to reconstruct both half-maps directly. Phase 8d verifies their provenance and
+prepares a binary density mask. Complete Gate 4 before M. Pass the generated
+`M_PARTICLES_STAR` with its original half-sets and frame. MTools resamples all
+three volumes at import via `--angpix_resample`.
 
 ### 1. Create Population
 
-**Use a single population per project, even with multiple species.** A
+**Group distinct species sharing the same data source.** Keep overlapping control selections such as C1 and D7 comparisons in separate populations. A
 population is tied to a *data source* (the tilt-series + CTF + alignments), not
 to a particular molecule. When the user has run multi-template TM (ribosome,
 26S, HSP, …) against the same tilt series, all of those species belong in
@@ -95,10 +57,10 @@ MTools create_species \
     --diameter <diameter_Å> \
     --sym <C1|C2|D2|...> \
     --temporal_samples 1 \
-    --half1 <half1.mrc> \
-    --half2 <half2.mrc> \
-    --mask <mask.mrc> \
-    --particles_relion <particles.star> \
+    --half1 "$M_HALF1" \
+    --half2 "$M_HALF2" \
+    --mask "$M_MASK" \
+    --particles_relion "$M_PARTICLES_STAR" \
     --angpix_resample <unbinned_angpix> \
     --lowpass <lowpass_Å>
 ```
@@ -258,7 +220,7 @@ when that pattern matches multiple directories. In that case, set
 
 ---
 
-## OPUS-ET Subtomogram Averaging (Fixed Latent Code)
+## Standalone legacy averaging (outside the M species workflow)
 
 For homogeneous averaging — fixes z=0 for all particles, no heterogeneity modeling.
 

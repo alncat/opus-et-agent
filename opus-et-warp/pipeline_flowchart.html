@@ -2,369 +2,306 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WARP → OPUS-ET Cryo-ET Pipeline</title>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>WARP → OPUS-ET Pipeline</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
 <style>
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-    max-width: 1300px;
-    margin: 0 auto;
-    padding: 20px;
-    background: #f8f9fa;
-    color: #1a1a2e;
-  }
-  h1 { font-size: 1.4em; margin-bottom: 2px; }
-  .subtitle { color: #666; margin-bottom: 20px; font-size: 0.9em; }
-  .chart-container {
-    background: #fff;
-    border: 1px solid #e0e0e0;
-    border-radius: 8px;
-    padding: 20px;
-    margin-bottom: 20px;
-    overflow-x: auto;
-  }
-  .chart-container h2 {
-    font-size: 1em;
-    margin: 0 0 14px 0;
-    color: #333;
-    border-bottom: 2px solid #4a90d9;
-    padding-bottom: 5px;
-  }
-  .mermaid { display: flex; justify-content: center; }
-  .row { display: flex; gap: 20px; flex-wrap: wrap; }
-  .row .chart-container { flex: 1; min-width: 440px; }
-  .note {
-    background: #fff8e1;
-    border: 1px solid #ffc107;
-    border-radius: 4px;
-    padding: 8px 12px;
-    margin-top: 10px;
-    font-size: 0.85em;
-  }
-  .note strong { color: #856404; }
-  .dirtable { font-size: 0.87em; line-height: 1.7; border-collapse: collapse; }
-  .dirtable td { padding: 0 4px; white-space: nowrap; }
-  .dirtable .ts { color: #2c5f8a; font-weight: 600; }
-  .dirtable .spc { color: #5e2d75; font-weight: 600; }
-  .dirtable .cmt { color: #888; font-style: italic; }
+/* Layout: one reading column; the flow figure first, then one table per track. */
+:root {
+  --bg: #f5f6f8; --card: #ffffff; --fg: #18202c; --muted: #5a6474; --line: #d3d8e0; --edge: #6b7584;
+  --warp: #2f6fb3; --are: #c4621a; --tm: #2e8a4e; --opus: #7a4bb0; --m: #bf3a2b;
+  --gate: #a87400; --gate-bg: #fff6df;
+  --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161d; --card: #1b212b; --fg: #e3e7ee; --muted: #9aa4b4; --line: #333c4a; --edge: #8892a2;
+  --warp: #6aa6e8; --are: #f0914a; --tm: #5cc382; --opus: #b38be6; --m: #f07163;
+  --gate: #f0bd45; --gate-bg: #2e2715; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12161d; --card: #1b212b; --fg: #e3e7ee; --muted: #9aa4b4; --line: #333c4a; --edge: #8892a2;
+  --warp: #6aa6e8; --are: #f0914a; --tm: #5cc382; --opus: #b38be6; --m: #f07163;
+  --gate: #f0bd45; --gate-bg: #2e2715; color-scheme: dark }
+
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--sans); }
+main { max-width: 1040px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 36px; }
+h1, h2 { font-family: var(--cond); font-weight: 600; text-wrap: balance; margin: 0; }
+h1 { font-size: 1.9rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.25rem; }
+header p, section > p { margin: 6px 0 0; color: var(--muted); max-width: 68ch; }
+code { font-family: var(--mono); font-size: 0.86em; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 0.85rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+.sw.warp { background: var(--warp) } .sw.are { background: var(--are) } .sw.tm { background: var(--tm) }
+.sw.opus { background: var(--opus) } .sw.m { background: var(--m) }
+.sw.gate { background: var(--gate-bg); outline: 1.5px solid var(--gate); }
+.sw.in { outline: 1.5px dashed var(--muted); }
+
+figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+.scroll { overflow-x: auto; padding: 12px 8px; }
+figure svg { display: block; width: 100%; min-width: 660px; max-width: 820px; height: auto; margin: 0 auto;
+  font-family: var(--sans); }
+figcaption { border-top: 1px solid var(--line); padding: 10px 16px; font-size: 0.86rem; color: var(--muted); }
+
+.node .box { fill: var(--card); stroke: var(--line); }
+.node .t1 { fill: var(--fg); font-size: 12.5px; font-weight: 600; }
+.node .t2, .t2x { fill: var(--muted); font-size: 10.5px; font-family: var(--mono); white-space: pre; }
+.n-warp .stripe { fill: var(--warp) } .n-are .stripe { fill: var(--are) } .n-tm .stripe { fill: var(--tm) }
+.n-opus .stripe { fill: var(--opus) } .n-m .stripe { fill: var(--m) }
+.n-gate .box { fill: var(--gate-bg); stroke: var(--gate); stroke-width: 1.5; }
+.n-gate .stripe { fill: var(--gate) }
+.n-in .box { fill: none; stroke: var(--muted); stroke-dasharray: 4 3; }
+.e { fill: none; stroke: var(--edge); stroke-width: 1.3; }
+.e.loop { stroke-dasharray: 5 4; }
+.ah path { fill: var(--edge); }
+.el { fill: var(--muted); font-size: 10.5px; }
+.gl { fill: var(--gate); font-size: 10.5px; font-weight: 600; }
+.hd { fill: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+.out { fill: var(--fg); font-size: 11px; font-family: var(--mono); }
+
+.tbl { overflow-x: auto; margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 0.86rem; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 600; }
+td:first-child { white-space: nowrap; font-family: var(--mono); font-weight: 500; border-left: 4px solid transparent; }
+td.warp { border-left-color: var(--warp) } td.are { border-left-color: var(--are) } td.tm { border-left-color: var(--tm) }
+td.opus { border-left-color: var(--opus) } td.m { border-left-color: var(--m) }
+tr.gate td { background: var(--gate-bg); } td.gate { border-left-color: var(--gate) }
+td.res { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+td code { overflow-wrap: anywhere; }
+.stop { color: var(--gate); font-weight: 600; }
+
+pre { margin: 12px 0 0; padding: 14px 16px; overflow-x: auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; font: 12.5px/1.6 var(--mono); }
+pre .c { color: var(--muted); }
 </style>
 </head>
 <body>
+<main>
 
-<h1>WARP → AreTomo2 → PyTOM → OPUS-ET Pipeline</h1>
-<p class="subtitle">
-<span style="color:#4a90d9">■</span> WARP &nbsp;
-<span style="color:#e67e22">■</span> AreTomo &nbsp;
-<span style="color:#27ae60">■</span> TM &nbsp;
-<span style="color:#8e44ad">■</span> OPUS-ET &nbsp;
-<span style="color:#e74c3c">■</span> M &nbsp;&nbsp;
-<b>Res:</b> <span style="color:#e74c3c">⬤</span>4GPU <span style="color:#e67e22">⬤</span>1GPU <span style="color:#27ae60">⬤</span>CPU &nbsp;&nbsp;
-<b>Config:</b> pipeline.conf + species.conf &nbsp;
-<b>Validate:</b> <code>validate.sh --phase N</code>
-</p>
-
-<!-- ================================================================== -->
-<div class="chart-container">
-<h2>1. Full Pipeline — Phase‑by‑Phase Data Flow</h2>
-<div class="mermaid">
-flowchart TD
-    PRE["🔍 Pre-flight<br/>validate.sh --phase N<br/>placeholders, paths, tools<br/>per-tomostar completion, --dry-run"]
-    PRE -.-> P1
-
-    P1_IN1["📁 Raw Frames *.mrc|*.tif|*.eer"]
-    P1_IN2["⚙️ pipeline.conf: ANGPIX, EXPOSURE, GAIN"]
-    P1["🎮4 128G Phase 1<br/>warp_frameseries_import.slurm<br/>create_settings<br/>fs_ctf | fs_motion_and_ctf"]
-    P1_OUT1[("warp_frameseries/average/*.mrc")]
-    P1_OUT2[("warp_frameseries.settings")]
-    P1_OUT3[("warp_frameseries/*.xml CTF")]
-    P1_IN1 --> P1; P1_IN2 --> P1; P1 --> P1_OUT1; P1 --> P1_OUT2; P1 --> P1_OUT3
-
-    P2_IN1["📁 mdoc/*.mdoc"]
-    P2_IN2["⚙️ TOMO_DIMS unbinned X×Y×Z approx"]
-    P2["💻 128G Phase 2<br/>warp_tiltseries_setup.slurm<br/>create_settings<br/>ts_import"]
-    P2_OUT1[("tomostar/*.tomostar")]
-    P2_OUT2[("warp_tiltseries.settings<br/>ANGPIX, TOMO_DIMS")]
-    P1_OUT1 --> P2; P1_OUT2 --> P2; P2_IN1 --> P2; P2_IN2 --> P2; P2 --> P2_OUT1; P2 --> P2_OUT2
-
-    P3_IN["⚙️ BINNING_FACTOR → ALIGN_ANGPIX = ANGPIX×BIN"]
-    P3A["🎮1 64G Phase 3a<br/>warp_export_stacks.slurm<br/>ts_stack --angpix ALIGN_ANGPIX"]
-    P3A_OUT1[("tiltstack/TS_XXX/TS_XXX.st")]
-    P3A_OUT2[("tiltstack/TS_XXX/TS_XXX.rawtlt")]
-    P2_OUT2 --> P3A; P3_IN --> P3A; P3A --> P3A_OUT1; P3A --> P3A_OUT2
-
-    P3B["🎮1 32G Phase 3b<br/>warp_aretomo_align_negate.slurm<br/>① Negate .rawtlt → _neg.rawtlt<br/>② AreTomo2 -VolZ -AlignZ<br/>③ Negate .tlt back"]
-    P3B_OUT1[("tiltstack/TS_XXX/TS_XXX_ali.mrc<br/>binned at ALIGN_ANGPIX")]
-    P3B_OUT2[("tiltstack/TS_XXX/TS_XXX.tlt")]
-    P3B_OUT3[("tiltstack/TS_XXX/TS_XXX.xf")]
-    P3A_OUT1 --> P3B; P3A_OUT2 --> P3B; P3_IN --> P3B
-    P3B --> P3B_OUT1; P3B --> P3B_OUT2; P3B --> P3B_OUT3
-
-    P3_5["💻 16G Phase 3.5 ★ REQUIRED<br/>warp_update_tomo_dims.slurm<br/>headerPyTom _ali.mrc → binned dims<br/>× BINNING → unbinned TOMO_DIMS<br/>Read PixelSize from existing settings<br/>Re-run create_settings"]
-    P3_5_OUT[("warp_tiltseries.settings<br/>TOMO_DIMS = CORRECTED<br/>PixelSize preserved from Phase 2")]
-    P3B_OUT1 --> P3_5; P3_IN --> P3_5; P2_OUT2 --> P3_5; P3_5 --> P3_5_OUT
-
-    P4["💻 64G Phase 4<br/>warp_import_alignments.slurm<br/>ts_import_alignments<br/>--alignment_angpix ALIGN_ANGPIX"]
-    P3_5_OUT --> P4; P3B_OUT2 --> P4; P3B_OUT3 --> P4; P3_IN --> P4
-
-    P5A["🎮4 256G Phase 5a<br/>warp_ts_ctf.slurm<br/>ts_defocus_hand --check → set + verify<br/>ts_ctf --voltage"]
-    P5B["🎮4 256G Phase 5b<br/>warp_ts_reconstruct.slurm<br/>ts_reconstruct --angpix ALIGN_ANGPIX"]
-    P5B_OUT[("reconstruction/TS_XXX_apixApx.mrc<br/>binned at ALIGN_ANGPIX")]
-    P4 --> P5A; P5A --> P5B; P3_IN --> P5B; P5B --> P5B_OUT
-
-    P6A_IN["⚙️ INPUT_MRC, MAP_ANGPIX"]
-    P6A["💻 32G Phase 6a<br/>gen_template_from_mrc.slurm<br/>create_template.py<br/>Resample to ALIGN_ANGPIX -x TM_BOX_SIZE"]
-    P6A_OUT[("templates/TM_LABEL_tm.mrc<br/>at ALIGN_ANGPIX")]
-    P6A_IN --> P6A; P3_IN --> P6A; P6A --> P6A_OUT
-
-    P6B["💻 16G Phase 6b<br/>gen_sphere_mask.slurm<br/>create_mask.py<br/>MASK_RADIUS (11) with sigma MASK_SIGMA (1)<br/>ALIGN_ANGPIX auto-detected"]
-    P6B_OUT[("templates/TM_LABEL_mask.mrc")]
-    P6A_OUT --> P6B; P6B --> P6B_OUT
-
-    P6C["💻 16G Phase 6c<br/>gen_tm_jobs_aretomo.slurm<br/>Loop tomostar → job XML<br/>Target: _ali.mrc (AreTomo tomo)"]
-    P6C_OUT[("template_matching/TM_LABEL/jobs/TS_XXX/job.xml")]
-    P2_OUT1 --> P6C; P3B_OUT1 --> P6C; P6A_OUT --> P6C; P6B_OUT --> P6C; P6C --> P6C_OUT
-
-    P6D["🎮4 256G Phase 6d<br/>run_tm_sequential.slurm<br/>mpiexec localization.py<br/>-x TM_SPLIT_X -y TM_SPLIT_Y -z TM_SPLIT_Z<br/>Sequential to avoid GPU OOM"]
-    P6D_OUT[("jobs/TS_XXX/scores_TM_LABEL_tm.em<br/>angles_TM_LABEL_tm.em")]
-    P6C_OUT --> P6D; P6D --> P6D_OUT
-
-    P6E["💻32 256G Phase 6e<br/>extract_tm_candidates_parallel.slurm<br/>extractCandidates.py<br/>EXTRACT_MASK_RADIUS=14 (non-max suppr.)"]
-    P6E_OUT[("particles/TS_XXX_particles.xml<br/>TS_XXX_extraction.log")]
-    P6D_OUT --> P6E; P6E --> P6E_OUT
-
-    P6F["💻 64G Phase 6f<br/>convert_to_star.slurm<br/>convert.py<br/>--pixelSize COORDS_ANGPIX<br/>--binPyTom Origin MRC voxel / COORDS_ANGPIX"]
-    P6F_OUT[("star_files/TS_XXX.star")]
-    P6E_OUT --> P6F; P6F --> P6F_OUT
-
-    P6G["💻 32G Phase 6g<br/>convert_pytom_to_warp.slurm<br/>dsdsh convert_pytom<br/>→ WARP-compatible STAR"]
-    P6G_OUT[("warp_star/TS_XXX_warp.star")]
-    P6F_OUT --> P6G; P6G --> P6G_OUT
-
-    P7_IN["⚙️ species.conf: OUTPUT_ANGPIX, SUBTOMO_BOX_SIZE<br/>DIAMETER | pipeline.conf: COORDS_ANGPIX"]
-    P7["🎮4 128G Phase 7<br/>warp_export_particles.slurm<br/>ts_export_particles<br/>--output_ctf_csv<br/>--dont_correct_ctf_3d"]
-    P7_OUT1[("warp_tiltseries/subtomo/TS_XXX/*.mrc<br/>at OUTPUT_ANGPIX")]
-    P7_OUT2[("warp_tiltseries/TM_LABEL_matching.star")]
-    P3_5_OUT --> P7; P6G_OUT --> P7; P7_IN --> P7; P7 --> P7_OUT1; P7 --> P7_OUT2
-
-    P8A["💻 16G Phase 8a<br/>gen_training_mask.slurm<br/>dsdsh create_mask from subtomo sample<br/>output: SUBTOMO_BOX_SIZE at OUTPUT_ANGPIX<br/>MASK_SOFT_EDGE=2, MASK_RADIUS_FRACTION=0.85"]
-    P8A_OUT[("templates/TM_LABEL_training_mask.mrc")]
-    P8A --> P8A_OUT
-
-    P8B["🎮4 256G Phase 8b<br/>train_opuset.slurm<br/>torchrun train_tomo_dist<br/>--encode-mode grad --estpose<br/>TEMPLATERES ~ SUBTOMO_BOX_SIZE × downfrac / 0.75"]
-    P8B_OUT[("opuset/TM_LABEL/zZDIM/<br/>weights.pkl, z.pkl, config.pkl")]
-    P7_OUT1 --> P8B; P7_OUT2 --> P8B; P8A_OUT -.-> P8B; P8B --> P8B_OUT
-
-    P8C["🎮4 256G Phase 8c<br/>train_opuset_fixed.slurm<br/>torchrun train_tomo_dist<br/>--encode-mode fixed --downfrac 1. (SLURM: --ntasks=1)"]
-    P8C_OUT[("opuset/TM_LABEL/fixed_subsetN/<br/>tmp0.mrc (half-maps)")]
-    P7_OUT1 --> P8C; P7_OUT2 --> P8C; P8C --> P8C_OUT
-
-    P8D["💻 16G Phase 8d<br/>prepare_m_halfmaps.slurm<br/>Find fixed_*subset*/tmp0.mrc<br/>→ link half1/half2.mrc<br/>→ dsdsh create_mask --threshold"]
-    P8D_OUT[("opuset/TM_LABEL/<br/>half1.mrc, half2.mrc<br/>halfmap_mask.mrc")]
-    P8C_OUT --> P8D; P8D --> P8D_OUT
-
-    P_MA["💻 16G Phase Ma<br/>warp_m_setup.slurm<br/>create_population + create_source<br/>(one-time setup per project)"]
-
-    P_MB["💻 64G Phase Mb<br/>warp_m_create_species.slurm<br/>MTools create_species<br/>half1 + half2 + mask + particles"]
-
-    P_MC["🎮4 256G Phase Mc<br/>warp_m_refine.slurm<br/>MTools refine (MCore)<br/>iterative — re-submit each pass"]
-
-    P_MD["💻 32G Phase Md<br/>warp_m_update_mask.slurm<br/>MTools update_mask --threshold<br/>(between MCore passes)"]
-
-    P_ME["🎮4 128G Phase Me<br/>warp_m_export.slurm<br/>ts_export_particles<br/>re-export refined particles"]
-
-    P8D_OUT --> P_MA; P_MA --> P_MB; P_MB --> P_MC; P_MC --> P_MD; P_MD -.-> P_MC; P_MD --> P_ME
-
-    classDef warp fill:#4a90d9,color:#fff,stroke:#2c5f8a
-    classDef aretomo fill:#e67e22,color:#fff,stroke:#b85c1a
-    classDef tm fill:#27ae60,color:#fff,stroke:#1a7a40
-    classDef opuset fill:#8e44ad,color:#fff,stroke:#5e2d75
-    classDef mrefine fill:#e74c3c,color:#fff,stroke:#a82020
-    classDef input fill:#e8f4fd,color:#1a3a5c,stroke:#4a90d9,stroke-dasharray: 5 5
-
-    class P1,P1_OUT1,P1_OUT2,P1_OUT3,P2,P2_OUT1,P2_OUT2,P3A,P3A_OUT1,P3A_OUT2,P4,P5A,P5B,P5B_OUT,P7,P7_OUT1,P7_OUT2 warp
-    class P3B,P3B_OUT1,P3B_OUT2,P3B_OUT3,P3_5,P3_5_OUT aretomo
-    class P6A,P6B,P6C,P6D,P6E,P6F,P6G,P6A_OUT,P6B_OUT,P6C_OUT,P6D_OUT,P6E_OUT,P6F_OUT,P6G_OUT tm
-    class P8A,P8B,P8C,P8D,P8A_OUT,P8B_OUT,P8C_OUT,P8D_OUT opuset
-    class P_MA,P_MB,P_MC,P_MD,P_ME mrefine
-    class P1_IN1,P1_IN2,P2_IN1,P2_IN2,P3_IN,P6A_IN,P7_IN input
-</div>
-</div>
-
-<!-- ================================================================== -->
-<div>
-<div class="chart-container">
-<h2>2. Configuration System</h2>
-<div class="mermaid">
-flowchart LR
-    EX["📄 .example.conf templates"] -->|cp| PC["pipeline.conf<br/>tilt-series-wide"]
-    EX -->|cp| SC["species.conf<br/>TM_LABEL, DIAMETER, box sizes, DATADIR<br/>DOWNSAMPLE_FRAC, training params"]
-
-    PC -->|source| S15["Phase 1–5 8 scripts"]
-    PC -->|source| S68["Phase 6–M 16 scripts"]
-    SC -->|source| S68
-
-    MF["📋 manifest.yml"] --> VS["validate.sh<br/>--phase N --species .conf<br/>--dry-run"]
-    PC --> VS; SC --> VS
-    VS -.->|ready| S15; VS -.->|ready| S68
-
-    classDef conf fill:#4a90d9,color:#fff
-    classDef species fill:#8e44ad,color:#fff
-    classDef validate fill:#ff9800,color:#fff
-    classDef example fill:#e0e0e0,color:#666
-    classDef scripts fill:#e8e8e8,color:#333
-    class EX example; class PC conf; class SC species; class VS,MF validate; class S15,S68 scripts
-</div>
-</div>
-
-<div class="chart-container">
-<h2>3. Pixel‑Size Flow</h2>
-<div class="mermaid">
-flowchart LR
-    A["ANGPIX unbinned"] -->|× BINNING| C["ALIGN_ANGPIX"]
-    C --> E["Phase 3: ts_stack + AreTomo → _ali.mrc (binned)"]
-    E --> G["Phase 3.5 ★ unbinned TOMO_DIMS → settings"]
-    G --> H["Phase 4: ts_import_alignments --alignment_angpix ALIGN_ANGPIX"]
-    H --> I["Phase 5: ts_reconstruct --angpix ALIGN_ANGPIX"]
-    C --> J["Phase 6: Template/Mask at ALIGN_ANGPIX"]
-    J --> K["TM on _ali.mrc"]
-    K --> L["convert.py: --pixelSize COORDS_ANGPIX --binPyTom MRC voxel / COORDS_ANGPIX"]
-    I --> M["Phase 7: ts_export_particles --output_angpix OUTPUT_ANGPIX (species) --coords_angpix COORDS_ANGPIX (pipeline)"]
-    M --> N["Phase 8: train_tomo_dist → opuset/TM_LABEL/zZDIM/"]
-
-    classDef apix fill:#4a90d9,color:#fff
-    classDef critical fill:#e74c3c,color:#fff
-    class C,E,J,K,M,N apix
-    class G critical
-</div>
-</div>
-</div>
-
-<!-- ================================================================== -->
-<div>
-<div class="chart-container">
-<h2>4. Box Size / Mask Flow</h2>
-<div class="mermaid">
-flowchart TD
-    DIAM["⚙️ DIAMETER (Å) e.g. 320"]
-
-    subgraph TM6["Phase 6 — at ALIGN_ANGPIX"]
-        TB["TM_BOX_SIZE = round(DIAMETER / 0.75 / ALIGN_ANGPIX) e.g. 32 px"]
-        MR["gen_sphere_mask: MASK_RADIUS=11, MASK_SIGMA=1"]
-        EXR["extract_candidates: EXTRACT_MASK_RADIUS=14<br/>(non-max suppression)"]
-        SPLIT["run_tm_sequential: TM_SPLIT_X=2 Y=2 Z=1<br/>(GPU volume split per species)"]
-    end
-
-    subgraph EXP7["Phase 7 — at OUTPUT_ANGPIX (species.conf)"]
-        SB["SUBTOMO_BOX_SIZE = round(DIAMETER / 0.75 / OUTPUT_ANGPIX) e.g. 176 px"]
-    end
-
-    subgraph TR8["Phase 8 — OPUS-ET (species.conf)"]
-        TE["TEMPLATERES = decoder output size<br/>~ SUBTOMO_BOX_SIZE × downfrac / 0.75"]
-        TMK["gen_training_mask: MASK_SOFT_EDGE=2, TRAINING_MASK_DILATE=3<br/>MASK_RADIUS_FRACTION=0.85"]
-    end
-
-    DIAM --> TB; DIAM --> MR; DIAM --> SB
-    SB --> TR8; TE --> TR8; TMK --> TR8
-
-    classDef gather fill:#e8f4fd,color:#1a3a5c,stroke:#4a90d9
-    classDef tm fill:#27ae60,color:#fff
-    classDef exp fill:#4a90d9,color:#fff
-    classDef train fill:#8e44ad,color:#fff
-    class DIAM gather; class TB,MR,EXR,SPLIT tm; class SB exp; class TE,TMK train
-</div>
-<div class="note">
-<strong>Note:</strong> All species params are in <code>species.example.conf</code> (copy → <code>species_&lt;label&gt;.conf</code>). User must set: <b>TM_LABEL, DIAMETER, INPUT_MRC, MAP_ANGPIX, OUTPUT_ANGPIX, SUBTOMO_BOX_SIZE, DATADIR, TM_SPLIT_X/Y/Z, M_PARTICLES_STAR</b>. Agent derives: <b>TM_BOX_SIZE, MASK_RADIUS</b>. Advanced (defaults work): <b>DOWNSAMPLE_FRAC, TEMPLATERES, MASK_SIGMA, EXTRACT_MASK_RADIUS, training mask morph params</b>.
-</div>
-</div>
-
-<div class="chart-container">
-<h2>5. Output Directory Layout</h2>
-<div style="margin-bottom:12px;font-size:0.85em">
-<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4a90d9;vertical-align:middle;margin-right:4px"></span> Tilt-series-wide &nbsp;
-<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#8e44ad;vertical-align:middle;margin-right:4px"></span> Per-species (TM_LABEL)
-<span style="margin-left:16px;color:#888">📁 dir &nbsp; 📄 file</span>
-</div>
-
-<div style="font-size:0.88em;line-height:2;font-family:'SFMono-Regular',Consolas,monospace">
-
-<div style="border-left:3px solid #4a90d9;padding-left:10px;margin-bottom:10px">
-  <div style="font-weight:700;color:#2c5f8a;margin-bottom:2px">📁 warp_frameseries/</div>
-  <div style="padding-left:16px;color:#888">📄 average/*.mrc <span style="font-style:italic">— Phase 1</span></div>
-</div>
-
-<div style="border-left:3px solid #4a90d9;padding-left:10px;margin-bottom:10px">
-  <div style="font-weight:700;color:#2c5f8a;margin-bottom:2px">📁 warp_tiltseries/</div>
-  <div style="padding-left:16px">
-    <div style="font-weight:600">📁 tiltstack/TS_XXX/</div>
-    <div style="padding-left:16px">📄 TS_XXX.st, .rawtlt</div>
-    <div style="padding-left:16px">📄 TS_XXX_ali.mrc <span style="color:#888;font-style:italic">— AreTomo tomo (ALIGN_ANGPIX)</span></div>
-    <div style="padding-left:16px">📄 TS_XXX.xf, .tlt</div>
-    <div style="font-weight:600;margin-top:2px">📁 reconstruction/</div>
-    <div style="padding-left:16px">📄 TS_XXX_Apx.mrc</div>
-    <div style="font-weight:600;margin-top:2px">📁 subtomo/TS_XXX/</div>
-    <div style="padding-left:16px">📄 *.mrc <span style="color:#888;font-style:italic">— exported (OUTPUT_ANGPIX)</span></div>
-    <div style="margin-top:2px">📄 TM_LABEL_matching.star <span style="color:#888;font-style:italic">— Phase 7 output</span></div>
+<header>
+  <h1>WARP → OPUS-ET Pipeline</h1>
+  <p>The <code>opus-et-warp</code> phases, one box per SLURM script. Two tracks run in parallel: tilt-series geometry (WARP + AreTomo2) and particle picking (PyTOM). They meet at subtomogram export. Every script reads <code>pipeline.conf</code>, and from Phase 6 on also <code>species.conf</code>. Run <code>validate.sh --phase N</code> before each submission.</p>
+  <div class="legend">
+    <span><i class="sw warp"></i>WARP</span><span><i class="sw are"></i>AreTomo2 / settings</span>
+    <span><i class="sw tm"></i>PyTOM</span><span><i class="sw opus"></i>OPUS-ET</span><span><i class="sw m"></i>M</span>
+    <span><i class="sw gate"></i>QC step that stops the run</span><span><i class="sw in"></i>input or optional</span>
   </div>
-</div>
+</header>
 
-<div style="border-left:3px solid #8e44ad;padding-left:10px;margin-bottom:10px">
-  <div style="font-weight:700;color:#5e2d75;margin-bottom:2px">📁 templates/</div>
-  <div style="padding-left:16px">
-    <div>📄 TM_LABEL_tm.mrc <span style="color:#888;font-style:italic">— template (Phase 6a)</span></div>
-    <div>📄 TM_LABEL_mask.mrc <span style="color:#888;font-style:italic">— TM sphere mask (Phase 6b)</span></div>
-    <div>📄 TM_LABEL_training_mask.mrc <span style="color:#888;font-style:italic">— training mask (Phase 8)</span></div>
-  </div>
-</div>
+<figure>
+  <div class="scroll"><svg viewBox="0 0 760 1588" role="img" aria-label="Pipeline flow: the tilt-series geometry track (phases 1 to 5c) and the PyTOM picking track (6a to 6g) merge at subtomogram export (7), which feeds OPUS-ET training, state selection, direct half-maps and M refinement; M-refined particles loop back for a second training round."><defs><marker id="ah" class="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z"/></marker></defs><text class="hd" x="161" y="24" text-anchor="middle">TILT-SERIES GEOMETRY</text>
+<text class="hd" x="599" y="488" text-anchor="middle">PARTICLE PICKING</text>
+<text class="hd" x="380" y="884" text-anchor="middle">EXPORT · OPUS-ET · M</text>
+<g class="node n-warp" transform="translate(56,40)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">1  Frame series</text><text class="t2" x="14" y="36">fs_motion_and_ctf · 4 GPU</text></g>
+<g class="node n-warp" transform="translate(56,106)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">2  Tilt-series import</text><text class="t2" x="14" y="36">ts_import · CPU</text></g>
+<g class="node n-warp" transform="translate(56,172)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">3a  Export tilt stacks</text><text class="t2" x="14" y="36">ts_stack · 1 GPU</text></g>
+<g class="node n-are" transform="translate(56,238)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">3b  AreTomo2 alignment</text><text class="t2" x="14" y="36">angles negated · 1 GPU</text></g>
+<g class="node n-gate" transform="translate(56,304)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">3c  Alignment QC</text><text class="t2" x="14" y="36">fail: tilt error &gt; 30 Å</text></g>
+<g class="node n-are" transform="translate(56,370)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">3.5  Fix TOMO_DIMS</text><text class="t2" x="14" y="36">from _ali.mrc · CPU</text></g>
+<g class="node n-warp" transform="translate(56,436)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">4  Import alignments</text><text class="t2" x="14" y="36">ts_import_alignments</text></g>
+<g class="node n-warp" transform="translate(56,502)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">5a  Defocus hand + CTF</text><text class="t2" x="14" y="36">ts_ctf · 4 GPU</text></g>
+<g class="node n-warp" transform="translate(56,568)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">5b  Reconstruct</text><text class="t2" x="14" y="36">ts_reconstruct · 4 GPU</text></g>
+<g class="node n-gate" transform="translate(56,634)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">5c  Geometry QC</text><text class="t2" x="14" y="36">fail: scale ≠ 1 or |r| &lt; 0.4</text></g>
+<path class="e" d="M161,86 L161,105" marker-end="url(#ah)"/>
+<text class="el" x="169" y="100" text-anchor="start">tilt images + CTF</text>
+<path class="e" d="M161,152 L161,171" marker-end="url(#ah)"/>
+<text class="el" x="169" y="166" text-anchor="start">tomostar, settings</text>
+<path class="e" d="M161,218 L161,237" marker-end="url(#ah)"/>
+<text class="el" x="169" y="232" text-anchor="start">TS.st, .rawtlt</text>
+<path class="e" d="M161,284 L161,303" marker-end="url(#ah)"/>
+<text class="el" x="169" y="298" text-anchor="start">.xf, .tlt</text>
+<path class="e" d="M161,350 L161,369" marker-end="url(#ah)"/>
+<text class="el" x="169" y="364" text-anchor="start">pass</text>
+<path class="e" d="M161,416 L161,435" marker-end="url(#ah)"/>
+<text class="el" x="169" y="430" text-anchor="start">unbinned dimensions</text>
+<path class="e" d="M161,482 L161,501" marker-end="url(#ah)"/>
+<text class="el" x="169" y="496" text-anchor="start">alignment in WARP</text>
+<path class="e" d="M161,548 L161,567" marker-end="url(#ah)"/>
+<text class="el" x="169" y="562" text-anchor="start">defocus per tilt</text>
+<path class="e" d="M161,614 L161,633" marker-end="url(#ah)"/>
+<text class="el" x="169" y="628" text-anchor="start">tomogram</text>
+<path class="e loop" d="M56,327 L40,327 L40,261 L55,261" marker-end="url(#ah)"/>
+<text class="el" x="34" y="294" text-anchor="middle" transform="rotate(-90 34 294)">fail</text>
+<g class="node n-in" transform="translate(494,40)"><rect class="box" width="210" height="112" rx="4"/><text class="t1" x="14" y="19">Inputs</text><text class="t2" x="14" y="36">frames + gain · mdoc</text></g>
+<text class="t2x" x="508" y="94">pipeline.conf</text>
+<text class="t2x" x="508" y="112">  ANGPIX, EXPOSURE,</text>
+<text class="t2x" x="508" y="130">  BINNING_FACTOR</text>
+<path class="e" d="M494,63 L267,63" marker-end="url(#ah)"/>
+<text class="el" x="380" y="57" text-anchor="middle">frames, gain</text>
+<path class="e" d="M494,129 L267,129" marker-end="url(#ah)"/>
+<text class="el" x="380" y="123" text-anchor="middle">mdoc</text>
+<g class="node n-in" transform="translate(494,502)"><rect class="box" width="210" height="46" rx="4"/><text class="t1" x="14" y="19">species.conf</text><text class="t2" x="14" y="36">reference map, DIAMETER</text></g>
+<g class="node n-tm" transform="translate(494,568)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">6a·6b  Template + mask</text><text class="t2" x="14" y="36">at ALIGN_ANGPIX · CPU</text></g>
+<g class="node n-tm" transform="translate(494,634)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">6c  TM job files</text><text class="t2" x="14" y="36">one XML per tomogram</text></g>
+<g class="node n-tm" transform="translate(494,700)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">6d  Template matching</text><text class="t2" x="14" y="36">localization.py · 4 GPU</text></g>
+<g class="node n-tm" transform="translate(494,766)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">6e  Extract candidates</text><text class="t2" x="14" y="36">peaks + NMS · 32 CPU</text></g>
+<g class="node n-tm" transform="translate(494,832)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">6f·6g  PyTOM → WARP STAR</text><text class="t2" x="14" y="36">convert.py, dsdsh · CPU</text></g>
+<path class="e" d="M599,548 L599,567" marker-end="url(#ah)"/>
+<path class="e" d="M599,614 L599,633" marker-end="url(#ah)"/>
+<text class="el" x="607" y="628" text-anchor="start">template, mask</text>
+<path class="e" d="M599,680 L599,699" marker-end="url(#ah)"/>
+<text class="el" x="607" y="694" text-anchor="start">job.xml</text>
+<path class="e" d="M599,746 L599,765" marker-end="url(#ah)"/>
+<text class="el" x="607" y="760" text-anchor="start">score + angle maps</text>
+<path class="e" d="M599,812 L599,831" marker-end="url(#ah)"/>
+<text class="gl" x="607" y="826" text-anchor="start">Gate 2: picks QC</text>
+<path class="e" d="M266,261 L440,261 L440,646 L493,646" marker-end="url(#ah)"/>
+<text class="el" x="353" y="255" text-anchor="middle">_ali.mrc</text>
+<text class="el" x="448" y="432" text-anchor="start">TM runs on the</text>
+<text class="el" x="448" y="446" text-anchor="start">AreTomo volume</text>
+<path class="e" d="M266,668 L493,668" marker-end="url(#ah)"/>
+<text class="gl" x="345" y="662" text-anchor="middle">Gate 1 passed</text>
+<g class="node n-warp" transform="translate(275,898)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">7  Export subtomograms</text><text class="t2" x="14" y="36">ts_export_particles · 4 GPU</text></g>
+<path class="e" d="M161,680 L161,921 L274,921" marker-end="url(#ah)"/>
+<text class="el" x="169" y="770" text-anchor="start">tilt-series model</text>
+<text class="el" x="169" y="784" text-anchor="start">(alignment + CTF)</text>
+<path class="e" d="M599,878 L599,921 L486,921" marker-end="url(#ah)"/>
+<text class="el" x="607" y="896" text-anchor="start">picks</text>
+<g class="node n-opus" transform="translate(275,964)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">8b  OPUS-ET training</text><text class="t2" x="14" y="36">train_tomo_dist · 4 GPU</text></g>
+<g class="node n-opus" transform="translate(275,1030)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Latent analysis</text><text class="t2" x="14" y="36">k-means maps · 1 GPU</text></g>
+<g class="node n-gate" transform="translate(275,1096)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Gate 3  State selection</text><text class="t2" x="14" y="36">select_state · CPU</text></g>
+<g class="node n-opus" transform="translate(275,1162)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">8c  Direct half-maps</text><text class="t2" x="14" y="36">both halves · CPU</text></g>
+<g class="node n-opus" transform="translate(275,1228)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">8d  Prepare M inputs</text><text class="t2" x="14" y="36">prepare_m_halfmaps · CPU</text></g>
+<g class="node n-m" transform="translate(275,1294)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Ma·Mb  Set up M species</text><text class="t2" x="14" y="36">MTools · CPU, 1 GPU</text></g>
+<g class="node n-m" transform="translate(275,1360)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Mc  MCore refinement</text><text class="t2" x="14" y="36">one pass per job · 4 GPU</text></g>
+<g class="node n-m" transform="translate(275,1492)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Me  Export refined</text><text class="t2" x="14" y="36">ts_export_particles · 4 GPU</text></g>
+<path class="e" d="M380,944 L380,963" marker-end="url(#ah)"/>
+<text class="el" x="388" y="958" text-anchor="start">subtomos, CTF csv, STAR</text>
+<path class="e" d="M380,1010 L380,1029" marker-end="url(#ah)"/>
+<text class="el" x="388" y="1024" text-anchor="start">z.pkl, weights</text>
+<path class="e" d="M380,1076 L380,1095" marker-end="url(#ah)"/>
+<text class="el" x="388" y="1090" text-anchor="start">cluster maps</text>
+<path class="e" d="M380,1142 L380,1161" marker-end="url(#ah)"/>
+<text class="el" x="388" y="1156" text-anchor="start">chosen clusters</text>
+<path class="e" d="M380,1208 L380,1227" marker-end="url(#ah)"/>
+<text class="gl" x="388" y="1222" text-anchor="start">Gate 4: half-map FSC</text>
+<path class="e" d="M380,1274 L380,1293" marker-end="url(#ah)"/>
+<text class="el" x="388" y="1288" text-anchor="start">half1, half2, mask</text>
+<path class="e" d="M380,1340 L380,1359" marker-end="url(#ah)"/>
+<text class="el" x="388" y="1354" text-anchor="start">species</text>
+<path class="e" d="M380,1406 L380,1491" marker-end="url(#ah)"/>
+<text class="gl" x="372" y="1453" text-anchor="end">Gate 5: converged</text>
+<g class="node n-in" transform="translate(520,964)"><rect class="box" width="184" height="46" rx="4"/><text class="t1" x="14" y="19">8a  Training mask</text><text class="t2" x="14" y="36">optional · CPU</text></g>
+<path class="e" d="M520,987 L486,987" marker-end="url(#ah)"/>
+<g class="node n-m" transform="translate(494,1426)"><rect class="box" width="210" height="46" rx="4"/><rect class="stripe" width="5" height="46" rx="2"/><text class="t1" x="14" y="19">Md  Update mask</text><text class="t2" x="14" y="36">MTools · CPU</text></g>
+<path class="e" d="M485,1383 L599,1383 L599,1425" marker-end="url(#ah)"/>
+<text class="el" x="607" y="1420" text-anchor="start">between passes</text>
+<path class="e" d="M494,1449 L420,1449 L420,1407" marker-end="url(#ah)"/>
+<text class="el" x="428" y="1443" text-anchor="start">next pass</text>
+<path class="e loop" d="M275,1515 L220,1515 L220,995 L274,995" marker-end="url(#ah)"/>
+<text class="el" x="212" y="1228" text-anchor="end">round 2: retrain</text>
+<text class="el" x="212" y="1242" text-anchor="end">on M-refined</text>
+<text class="el" x="212" y="1256" text-anchor="end">particles</text>
+<path class="e" d="M380,1538 L380,1556" marker-end="url(#ah)"/>
+<text class="out" x="380" y="1572" text-anchor="middle">&lt;species&gt;_matching_refined.star · M half-maps</text></svg></div>
+  <figcaption>The arrows are labelled with what each phase hands on. Template matching runs on AreTomo's <code>_ali.mrc</code>, not on the WARP reconstruction, but only after both Gate 1 checks pass. Export (7) combines the picks with WARP's tilt-series model. Amber labels on arrows are conductor gates checked with <code>opus-et-analysis</code>. Dashed arrows are loops.</figcaption>
+</figure>
 
-<div style="border-left:3px solid #8e44ad;padding-left:10px;margin-bottom:10px">
-  <div style="font-weight:700;color:#5e2d75;margin-bottom:2px">📁 template_matching/&lt;TM_LABEL&gt;/</div>
-  <div style="padding-left:16px">
-    <div style="font-weight:600">📁 jobs/TS_XXX/</div>
-    <div style="padding-left:16px">📄 job.xml</div>
-    <div style="padding-left:16px">📄 scores_&lt;TM_LABEL&gt;_tm.em</div>
-    <div style="padding-left:16px">📄 angles_&lt;TM_LABEL&gt;_tm.em</div>
-    <div style="font-weight:600;margin-top:2px">📁 particles/</div>
-    <div style="padding-left:16px">📄 TS_XXX_particles.xml</div>
-    <div style="padding-left:16px">📄 TS_XXX_extraction.log</div>
-    <div style="font-weight:600;margin-top:2px">📁 star_files/</div>
-    <div style="font-weight:600;margin-top:2px">📁 warp_star/</div>
-  </div>
-</div>
+<section>
+  <h2>Tilt-series geometry · phases 1–5c</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Phase</th><th>Script</th><th>Resources</th><th>What it does</th><th>Writes</th></tr></thead>
+    <tbody>
+      <tr><td class="warp">1</td><td><code>warp_frameseries_import</code></td><td class="res">4 GPU · 128 GB</td><td><code>create_settings</code>, then <code>fs_motion_and_ctf</code> (movies) or <code>fs_ctf</code> (single frames). Defocus search is mdoc <code>TargetDefocus</code> −2…+3 µm. <span class="stop">Stops</span> if over 3% of CTF fits overall, or 20% in one series, are aliased or at a bound.</td><td><code>warp_frameseries/average/</code>, <code>*.xml</code></td></tr>
+      <tr><td class="warp">2</td><td><code>warp_tiltseries_setup</code></td><td class="res">CPU · 128 GB</td><td><code>ts_import</code> from mdoc; <code>create_settings</code> with the frame sampling. TOMO_DIMS here is provisional.</td><td><code>tomostar/</code>, <code>warp_tiltseries.settings</code></td></tr>
+      <tr><td class="warp">3a</td><td><code>warp_export_stacks</code></td><td class="res">1 GPU · 64 GB</td><td><code>ts_stack --angpix ALIGN_ANGPIX</code></td><td><code>tiltstack/TS/TS.st</code>, <code>.rawtlt</code></td></tr>
+      <tr><td class="are">3b</td><td><code>warp_aretomo_align_negate</code></td><td class="res">1 GPU · 32 GB</td><td>Negates <code>.rawtlt</code> (WARP → AreTomo order), runs AreTomo2 <code>-VolZ -AlignZ</code>, negates <code>.tlt</code> back.</td><td><code>TS_ali.mrc</code>, <code>TS.xf</code>, <code>TS.tlt</code></td></tr>
+      <tr class="gate"><td class="gate">3c</td><td><code>warp_alignment_qc</code></td><td class="res">CPU · 24 GB</td><td>Applies <code>TS.xf</code> to <code>TS.st</code> and cross-correlates neighbouring tilts. <span class="stop">Fails</span> on a tilt error over 30 Å (warns over 15 Å). Warns on drift over 25 Å. Tilts with no reliable match are set aside.</td><td><code>gate1_qc/alignment/</code></td></tr>
+      <tr><td class="are">3.5</td><td><code>warp_update_tomo_dims</code></td><td class="res">CPU · 16 GB</td><td>Reads the <code>_ali.mrc</code> headers and writes the unbinned dimensions. The old settings file is backed up as <code>.before_update</code>. Required.</td><td><code>warp_tiltseries.settings</code></td></tr>
+      <tr><td class="warp">4</td><td><code>warp_import_alignments</code></td><td class="res">CPU · 64 GB</td><td><code>ts_import_alignments --alignment_angpix ALIGN_ANGPIX</code></td><td><code>warp_tiltseries/*.xml</code></td></tr>
+      <tr><td class="warp">5a</td><td><code>warp_ts_ctf</code></td><td class="res">4 GPU · 256 GB</td><td><code>ts_defocus_hand --check</code>, set only on one clear sign, then verify; <code>ts_ctf</code>; same CTF fit check as Phase 1.</td><td>CTF in <code>*.xml</code></td></tr>
+      <tr><td class="warp">5b</td><td><code>warp_ts_reconstruct</code></td><td class="res">4 GPU · 256 GB</td><td><code>ts_reconstruct --angpix ALIGN_ANGPIX</code>, float32.</td><td><code>reconstruction/TS_*Apx.mrc</code></td></tr>
+      <tr class="gate"><td class="gate">5c</td><td><code>warp_geometry_qc</code></td><td class="res">CPU · 32 GB</td><td>Puts the raw 0° tilt, AreTomo and WARP on one grid. <span class="stop">Fails</span> on scale off by over 5%, |r| &lt; 0.4 (WARP–AreTomo) or &lt; 0.35 (raw–AreTomo), or a Z-mirror fitting as well as the direct match.</td><td><code>gate1_qc/geometry/</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
 
-<div style="border-left:3px solid #e0e0e0;padding-left:10px;margin-bottom:10px">
-  <div style="font-weight:700;color:#666;margin-bottom:2px">📁 m/ <span style="font-style:italic;font-weight:400">— M refinement</span></div>
-  <div style="padding-left:16px">
-    <div style="font-weight:600">📁 species/&lt;species&gt;_&lt;hash&gt;/</div>
-    <div style="padding-left:16px">📄 *_half1.mrc / *_half2.mrc</div>
-  </div>
-</div>
+<section>
+  <h2>Particle picking · phase 6</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Phase</th><th>Script</th><th>Resources</th><th>What it does</th><th>Writes</th></tr></thead>
+    <tbody>
+      <tr><td class="tm">6a</td><td><code>gen_template_from_mrc</code></td><td class="res">CPU · 32 GB</td><td><code>create_template.py</code>: the reference map resampled to ALIGN_ANGPIX, box TM_BOX_SIZE.</td><td><code>templates/&lt;label&gt;_tm.mrc</code></td></tr>
+      <tr><td class="tm">6b</td><td><code>gen_sphere_mask</code></td><td class="res">CPU · 16 GB</td><td><code>create_mask.py</code> sphere, MASK_RADIUS / MASK_SIGMA.</td><td><code>templates/&lt;label&gt;_mask.mrc</code></td></tr>
+      <tr><td class="tm">6c</td><td><code>gen_tm_jobs_aretomo</code></td><td class="res">CPU · 16 GB</td><td>One <code>job.xml</code> per tomostar. The target is the AreTomo <code>_ali.mrc</code>.</td><td><code>template_matching/&lt;label&gt;/jobs/</code></td></tr>
+      <tr><td class="tm">6d</td><td><code>run_tm_sequential</code></td><td class="res">4 GPU · 256 GB</td><td><code>localization.py</code>, one tomogram at a time, volume split TM_SPLIT_X/Y/Z.</td><td><code>scores_*.em</code>, <code>angles_*.em</code></td></tr>
+      <tr><td class="tm">6e</td><td><code>extract_tm_candidates_parallel</code></td><td class="res">32 CPU · 256 GB</td><td>NUM_CANDIDATES peaks per tomogram, non-max suppression radius EXTRACT_MASK_RADIUS.</td><td><code>particles/TS_particles.xml</code></td></tr>
+      <tr><td class="tm">6f</td><td><code>convert_to_star</code></td><td class="res">CPU · 64 GB</td><td><code>convert.py --pixelSize COORDS_ANGPIX</code>; <code>--binPyTom</code> from the volume's voxel size.</td><td><code>star_files/TS.star</code></td></tr>
+      <tr><td class="tm">6g</td><td><code>convert_pytom_to_warp</code></td><td class="res">CPU · 32 GB</td><td><code>dsdsh convert_pytom</code></td><td><code>warp_star/TS_warp.star</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
 
-<div style="border-left:3px solid #8e44ad;padding-left:10px">
-  <div style="font-weight:700;color:#5e2d75;margin-bottom:2px">📁 opuset/&lt;TM_LABEL&gt;/</div>
-  <div style="padding-left:16px">
-    <div style="font-weight:600">📁 z&lt;ZDIM&gt;/ <span style="color:#888;font-style:italic;font-weight:400">— heterogeneity model</span></div>
-    <div style="padding-left:16px">📄 weights.*.pkl, z.*.pkl, config.pkl</div>
-    <div style="font-weight:600;margin-top:2px">📁 fixed_subset&lt;N&gt;/ <span style="color:#888;font-style:italic;font-weight:400">— half-map reconstruction</span></div>
-    <div style="padding-left:16px">📄 tmp0.mrc <span style="color:#888;font-style:italic">— half-map (Phase 8c)</span></div>
-    <div style="padding-left:16px">📄 weights.*.pkl, config.pkl</div>
-    <div style="margin-top:2px">📄 half1.mrc, half2.mrc <span style="color:#888;font-style:italic">— linked (Phase 8d)</span></div>
-    <div style="margin-top:2px">📄 halfmap_mask.mrc <span style="color:#888;font-style:italic">— mask (Phase 8d)</span></div>
-  </div>
-</div>
+<section>
+  <h2>Export, OPUS-ET and M · phases 7–Me</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Phase</th><th>Script</th><th>Resources</th><th>What it does</th><th>Writes</th></tr></thead>
+    <tbody>
+      <tr><td class="warp">7</td><td><code>warp_export_particles</code></td><td class="res">4 GPU · 128 GB</td><td><code>ts_export_particles --3d --output_ctf_csv --dont_correct_ctf_3d</code> at OUTPUT_ANGPIX. The two CTF flags need the alncat WARP fork.</td><td><code>subtomo/TS/*.mrc</code>, <code>&lt;label&gt;_matching.star</code></td></tr>
+      <tr><td class="opus">8a</td><td><code>gen_training_mask</code></td><td class="res">CPU · 16 GB</td><td>Optional density-following mask. If skipped, 8b makes a sphere.</td><td><code>templates/&lt;label&gt;_training_mask.mrc</code></td></tr>
+      <tr><td class="opus">8b</td><td><code>train_opuset</code></td><td class="res">4 GPU · 256 GB</td><td><code>torchrun train_tomo_dist --encode-mode grad --estpose</code></td><td><code>opuset/&lt;label&gt;/z&lt;ZDIM&gt;/</code></td></tr>
+      <tr><td class="opus">—</td><td><code>analyze_opuset</code></td><td class="res">1 GPU · 128 GB</td><td><code>dsdsh analyze</code> (UMAP, PCA, k-means), then <code>eval_vol</code> maps at the cluster centres and along the PCs.</td><td><code>analyze.&lt;epoch&gt;/kmeans&lt;k&gt;/</code></td></tr>
+      <tr class="gate"><td class="gate">Gate 3</td><td><code>select_state</code></td><td class="res">CPU · 32 GB</td><td>Splits the STAR by cluster and combines the clusters you choose (<code>SELECT_CLUSTERS</code>).</td><td><code>sel_&lt;label&gt;.star</code></td></tr>
+      <tr><td class="opus">8c</td><td><code>reconstruct_m_halfmaps</code></td><td class="res">CPU · 32 GB</td><td>Selected STAR, epoch poses, subtomograms and 3DCTFs.</td><td>Two halves, consensus and <code>poses.star</code></td></tr>
+      <tr><td class="opus">8d</td><td><code>prepare_m_halfmaps</code></td><td class="res">CPU · 16 GB</td><td>Checks provenance and creates a binary mask and overlay.</td><td><code>half1.mrc</code>, <code>half2.mrc</code>, <code>halfmap_mask.mrc</code></td></tr>
+      <tr><td class="m">Ma</td><td><code>warp_m_setup</code></td><td class="res">CPU · 16 GB</td><td><code>create_population</code> + <code>create_source</code>, once per project.</td><td><code>m/&lt;population&gt;.population</code></td></tr>
+      <tr><td class="m">Mb</td><td><code>warp_m_create_species</code></td><td class="res">1 GPU · 64 GB</td><td><code>MTools create_species</code> from the half-maps, mask and particles.</td><td><code>m/species/&lt;species&gt;_&lt;hash&gt;/</code></td></tr>
+      <tr><td class="m">Mc</td><td><code>warp_m_refine</code></td><td class="res">4 GPU · 256 GB</td><td>One MCore pass per job. Re-submit for each pass.</td><td>refined half-maps</td></tr>
+      <tr><td class="m">Md</td><td><code>warp_m_update_mask</code></td><td class="res">CPU · 32 GB</td><td><code>update_mask --threshold</code>, only after a pass has completed.</td><td>species mask</td></tr>
+      <tr><td class="m">Me</td><td><code>warp_m_export</code></td><td class="res">4 GPU · 128 GB</td><td><code>ts_export_particles</code> for the refined particles, one species at a time. The output is the input to a second training round.</td><td><code>&lt;species&gt;_matching_refined.star</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
 
-</div>
-</div>
-</div>
+<section>
+  <h2>Pixel sizes</h2>
+  <p>Most “particles look wrong” failures come from one pixel size carried wrongly across phases. Only OUTPUT_ANGPIX may legitimately differ from ALIGN_ANGPIX after Phase 5.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Variable</th><th>Meaning</th><th>Used by</th></tr></thead>
+    <tbody>
+      <tr><td>ANGPIX</td><td>Raw detector sampling, as recorded in the frame settings.</td><td>1, 2</td></tr>
+      <tr><td>ALIGN_ANGPIX</td><td>ANGPIX × BINNING_FACTOR. Stack, AreTomo alignment, alignment import, reconstruction and TM template must all share it.</td><td>3a, 3b, 3c, 4, 5b, 5c, 6a–6d</td></tr>
+      <tr><td>TOMO_DIMS</td><td>Unbinned tomogram size. Rewritten from the <code>_ali.mrc</code> headers. It defines the coordinate frame of every later WARP call.</td><td>3.5 → 4, 5, 7, M</td></tr>
+      <tr><td>COORDS_ANGPIX</td><td>Pixel size of the STAR coordinates, usually ANGPIX.</td><td>6f, 7, M export</td></tr>
+      <tr><td>OUTPUT_ANGPIX</td><td>Pixel size of exported subtomograms (<code>species.conf</code>).</td><td>7, 8, M</td></tr>
+    </tbody>
+  </table></div>
+</section>
 
-<script>
-mermaid.initialize({
-  startOnLoad: true,
-  theme: 'default',
-  flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis', nodeSpacing: 28, rankSpacing: 36 },
-  securityLevel: 'loose'
-});
-</script>
+<section>
+  <h2>Where outputs land</h2>
+<pre>WORK_DIR/
+├── warp_frameseries/average/          <span class="c"># 1</span>
+├── tomostar/                          <span class="c"># 2</span>
+├── warp_tiltseries/
+│   ├── tiltstack/TS/                  <span class="c"># 3a–3b: .st .rawtlt _ali.mrc .xf .tlt</span>
+│   ├── reconstruction/                <span class="c"># 5b</span>
+│   ├── subtomo/TS/                    <span class="c"># 7</span>
+│   ├── &lt;label&gt;_matching.star          <span class="c"># 7</span>
+│   └── &lt;species&gt;_matching_refined.star <span class="c"># Me</span>
+├── gate1_qc/{alignment,geometry}/     <span class="c"># 3c, 5c</span>
+├── templates/                         <span class="c"># 6a, 6b, 8a</span>
+├── template_matching/&lt;label&gt;/
+│   ├── jobs/TS/                       <span class="c"># 6c–6d</span>
+│   ├── particles/                     <span class="c"># 6e</span>
+│   ├── star_files/                    <span class="c"># 6f</span>
+│   └── warp_star/                     <span class="c"># 6g</span>
+├── opuset/&lt;label&gt;/
+│   ├── z&lt;ZDIM&gt;/analyze.&lt;epoch&gt;/       <span class="c"># 8b, analysis</span>
+│   ├── z&lt;ZDIM&gt;/sel_&lt;label&gt;.star       <span class="c"># Gate 3</span>
+│   ├── m_inputs/                      <span class="c"># 8c</span>
+│   └── m_inputs/halfmap_mask.mrc <span class="c"># 8d</span>
+└── m/species/&lt;species&gt;_&lt;hash&gt;/        <span class="c"># Ma–Me</span></pre>
+</section>
 
+</main>
 </body>
 </html>

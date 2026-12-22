@@ -402,11 +402,11 @@ dsd parse_pose_star warp_tiltseries/<TM_LABEL>_matching.star \
 - Training `--angpix` and the pose-pkl `--Apix` = the **subtomogram** pixel size
   (`OUTPUT_ANGPIX`, = the export STAR's `rlnDetectorPixelSize`), **NOT** the raw
   tilt-series `ANGPIX`. OPUS-ET computes the **CTF** from `--angpix`; a wrong value
-  mis-scales every CTF zero. (See memory `opus-et-angpix-ctf`.)
+  mis-scales every CTF zero. See [the training script](../scripts/train_opuset.slurm).
 - The pose-pkl `-D` = the **subtomogram box** (`SUBTOMO_BOX_SIZE` = lattice D−1, what
   OPUS-ET's `PoseTracker` scales translations by), **NOT** `TEMPLATERES` (the decoder
   output size). Harmless while translations are zero (template matching), but wrong once
-  poses carry non-zero shifts (fixed-mode / refined-pose input).
+  poses carry non-zero shifts (refined-pose input).
 
 ## Phase 8: OPUS-ET Training & State Selection (Gate 3)
 
@@ -469,79 +469,71 @@ sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",SELECT_CLUSTERS="8 9 10" \
 ```
 Injects the OPUS-ET-**refined** poses (`pose.<epoch>.pkl`, `-D SUBTOMO_BOX_SIZE`,
 `--Apix OUTPUT_ANGPIX`) into the particles star, splits by cluster, and combines the chosen
-clusters → `sel_<TM_LABEL>.star`. Fixed-mode + M then start from the refined poses.
+clusters → `sel_<TM_LABEL>.star`. Use the same `ANALYZE_EPOCH` throughout selection and reconstruction.
 
-### 8.6 Fixed-mode half-maps (gold-standard)
-Split `sel_<TM_LABEL>.star` into two gold-standard halves at
-`$PROCESSING_DIR/<TM_LABEL>_matching_subset{1,2}.star` — a **random ~50/50** partition
-that preserves the star header. For a single-`data_`-block star: keep the header lines up
-to the first data row, random-permute the data rows, cut in half, and write each half under
-that same header:
-```bash
-python - <<'PY'
-import random
-src = "sel_<TM_LABEL>.star"
-lines = open(src).read().splitlines()
-# header = everything up to the first particle data row (last '_rln...' col def + loop_)
-first = next(i for i,l in enumerate(lines)
-             if l.strip() and not l.startswith(("data_","loop_","_","#")) and i>3)
-header, rows = lines[:first], [l for l in lines[first:] if l.strip()]
-random.seed(0); random.shuffle(rows)
-half = len(rows)//2
-for n,chunk in ((1,rows[:half]),(2,rows[half:])):
-    open(f"<PROCESSING_DIR>/<TM_LABEL>_matching_subset{n}.star","w").write(
-        "\n".join(header+chunk)+"\n")
-PY
-```
-(An `rlnRandomSubset` column is optional here since the two halves are separate files;
-`train_opuset_fixed` picks its half via `FIXED_SUBSET_LABEL`.) Then run each:
-```bash
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=1 "$SKILL_DIR/scripts/train_opuset_fixed.slurm"
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=2 "$SKILL_DIR/scripts/train_opuset_fixed.slurm"
-```
-Each averages its half → `opuset/<TM_LABEL>/fixed_subset<N>/`. `FIXED_SUBSET_LABEL` is
-env-overridable (must not be pinned in `species.conf`, or both jobs collide on subset 1).
-Each subset's **`tmp0.mrc` is already its complete half-map**; DDP ranks hold duplicate maps, not independent half-maps.
+### 8.6 Direct reconstruction for M
 
-### 8.6b Prepare half-maps (Phase 8d)
-After both fixed-mode jobs finish:
+Set `ANALYZE_EPOCH` to the completed epoch reviewed at Gate 3. Configure a fresh
+`M_RECON_DIR` per selection in species.conf (default `$WORK_DIR/opuset/$TM_LABEL/m_inputs`).
+For an existing config copy the Phase 8c settings and four derived M input paths from
+`species.example.conf`. Keep the same directory across 8c, 8d and Mb. For a precombined
+STAR, export `M_SELECTION_STAR` with its path before submitting. Otherwise the input is
+`$OUTPUT_DIR/sel_${TM_LABEL}.star`. Use `OUTPUT_DIR_OVERRIDE` consistently for an alternate run.
+
 ```bash
+sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",ANALYZE_EPOCH="${ANALYZE_EPOCH:?set reviewed epoch}" "$SKILL_DIR/scripts/reconstruct_m_halfmaps.slurm"
+# After successful reconstruction, verify the bundle and make the M mask.
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/prepare_m_halfmaps.slurm"
 ```
-The default pair is `opuset/$TM_LABEL/fixed_subset{1,2}/tmp0.mrc`. For another run,
-set `M_INPUT_HALF1` and `M_INPUT_HALF2` in the species config to the intended
-disjoint subset outputs. Fixed-mode training writes a checksum record beside each map. Phase 8d verifies both maps and their training STARs and rejects overlapping particle image IDs. For legacy maps supply the original training STARs via M_INPUT_STAR1/2 and use the original DATADIR for relative particle paths. Phase 8d
-links them to `M_HALF1`/`M_HALF2`'s standard paths; its optional threshold mask
-is skipped when `M_HALFMAP_THRESHOLD` is blank. Gate 4 below creates `M_MASK`.
 
-### 8.6c Resolution QC (molecule mask + gold-standard FSC)
-Derive a mask that follows the density (a **sphere induces a spurious high-frequency FSC
-rise**), then measure resolution:
+Phase 8c runs once on CPU in `OPUSET_ENV` with NumPy, SciPy, pandas, starfile and
+mrcfile. Use trusted OPUS pickles. The script matches the selected image names to
+the training STAR recorded in `config.pkl`, checks tomograms, positions and CTF paths,
+then takes the Euler angles and fractional origins from `pose.N.pkl` in training order.
+It converts origins to pixels with `lattice_args.D - 1`. Existing selection shifts are
+never added again. Use unique particles and an unindexed run. Warp input volumes
+must be cubic, with real half-Fourier 3DCTFs of shape (D, D, D/2+1) at `OUTPUT_ANGPIX`.
+
+Preserve existing `rlnRandomSubset` values 1 and 2. Without labels the script creates
+a reproducible balanced split with `M_SPLIT_SEED`. For overlapping selections, carry
+the labels forward by verified image identity before reconstruction. A common seed
+alone does not preserve assignments across changed selections.
+
+For each particle the script samples the Fourier numerator (image times CTF) and
+denominator (CTF squared) separately, applies the origin phase and accumulates them
+per half. It regularizes the division and tapers the high frequencies. The default
+cutoff is round(0.30 × box) shells. Set `M_FOURIER_RADIUS` to override, e.g. 30 for
+the 84-voxel HSP map or 38 for the 128-voxel respirasome map. Each output has unit
+standard deviation. The consensus pools both sums before division.
+
+The default frame is unchanged. For a fitted center and axes, export `M_FRAME_JSON`
+with a proper 3×3 `R` and length-three `t` in XYZ pixels relative to the box center
+(`q_new = R q_old + t`). The aliases `rotation_xyz` and `translation_xyz_pixels`
+also work. The script applies the same transform to all three reconstructed maps and updates the exported poses and origins. Check
+the axis in the unsymmetrized maps. For D7 align the sevenfold axis to Z and a
+perpendicular twofold axis to X. For C1 and D7 comparisons reuse the same bundle
+in separate populations to avoid double counting in joint refinement.
+
+Phase 8d checks hashes and runs the analysis skill's `gen_mask_from_map.py` on the
+consensus. Set `M_MASK_TOOL` if installed separately. It requires Matplotlib and saves a binary mask and
+`mask_overlay.png`. Inspect the current mask on the consensus and both half-maps, especially peripheral
+domains and membranes. Adjust `M_HALFMAP_THRESHOLD` and repeat 8d if needed.
+Use the verified `poses.star`, `half1.mrc`, `half2.mrc` and `halfmap_mask.mrc` together.
+For externally prepared pairs see species.example.conf and supply both input STARs.
+
+### Gate 4 diagnostic FSC
+
+Use a separate soft mask for the diagnostic. Report the first 0.143 crossing only
+if supported below the Fourier taper, which starts at 76% of the cutoff radius.
+The selection and poses share a trained model. Phase randomization corrects masking
+effects but cannot make this a gold-standard resolution measurement.
+
 ```bash
-# molecule mask from the reconstruction (threshold + largest-CC + soft edge) — also the M_MASK
-# --qc also writes a mask–density overlay PNG (3 orthogonal slices, mask envelope outlined) so
-# the checkpoint *shows* the mask wraps the molecule without clipping (Gate-4 / pre-M QC)
-python opus-et-analysis/scripts/gen_mask_from_map.py \
-    --half1 "$M_HALF1" \
-    --half2 "$M_HALF2" -o "$M_MASK" \
-    --qc <TM_LABEL>_mask_overlay.png
-# masked gold-standard FSC — report the FIRST 0.143 crossing (a rise after it is a mask artifact)
-python opus-et-analysis/scripts/compute_fsc.py \
-    --half1 "$M_HALF1" \
-    --half2 "$M_HALF2" \
-    --apix <OUTPUT_ANGPIX> --mask "$M_MASK" -o fsc
+analysis="$SKILL_DIR/../opus-et-analysis/scripts"
+python "$analysis/gen_mask_from_map.py" --half1 "$M_HALF1" --half2 "$M_HALF2" -o "$M_RECON_DIR/fsc_mask.mrc"
+python "$analysis/compute_fsc.py" --half1 "$M_HALF1" --half2 "$M_HALF2" \
+    --apix "$OUTPUT_ANGPIX" --mask "$M_RECON_DIR/fsc_mask.mrc" -o "$M_RECON_DIR/fsc"
 ```
-By default `compute_fsc.py` also applies the **phase-randomization correction** (RELION
-high-resolution noise substitution): it randomizes phases beyond the shell where the masked
-FSC drops below 0.8, re-applies the same mask, and subtracts the resulting mask-only
-correlation — `corrected = (FSC_masked − FSC_random)/(1 − FSC_random)`. The printed "corrected"
-0.143 resolution is the honest number; the plot overlays masked/randomized/corrected curves.
-Pass `--no-phase-randomize` for the raw masked curve, or `--rand-res <Å>` to set the cutoff.
-The exact high-frequency behaviour is not critical here — only a **low-resolution** map is
-imported into **M**, which refines from there.
-
-`M_MASK` + the two half-maps feed **M refinement** (`warp_m_*`, advanced.md), which refines
-tilt-series alignment + poses to push resolution toward Nyquist.
 
 ### 8.7 Warm-start / add more particles (optional, no full retrain)
 To fold in more picks (e.g. raise the per-tomogram candidate cap on ribosome-dense
@@ -574,25 +566,9 @@ After Gate-3 (§8.4–8.5), the selection star built from this expanded run hold
 symmetry-expanded copies too — the 6 D3 copies of a particle **share one `rlnImageName`**
 and differ only in Euler angles.
 
-**Fixed-mode half-maps + M (§8.6) require de-expanding first**, or the two halves each
-hold D3 copies of the same particle and the halves become correlated (inflated FSC):
-```bash
-dsdsh convert_star sel_<TM_LABEL>.star <OUTPUT_ANGPIX> --remove-symexp
-```
-This keeps one row per `rlnImageName` (the identity/original pose). Then split with
-`--subset-label 1` / `--subset-label 2`, which write a deterministic disjoint 50/50
-`<basename>_subset{1,2}.star` (in place of the random-shuffle split in §8.6). Verify the
-two halves are disjoint (0 shared `rlnImageName`) before running `train_opuset_fixed`.
-
-**Alternative — impose symmetry IN the fixed-mode reconstruction itself:** D3-expand
-each *already-disjoint* half-set star (`relion_particle_symmetry_expand` on subset1 and
-subset2 separately, not on the pre-split star), then run fixed-mode on the expanded
-halves. The decoder sees all 6 symmetry views per particle → a symmetrized map with
-~6x the asymmetric-unit count, while FSC stays honest because the two halves still
-share no physical particle. `FIXED_SUBSET_LABEL` is a free string, so route to a
-distinct output dir with e.g. `FIXED_SUBSET_LABEL=1_symD3` →
-`STAR_FILE=<TM_LABEL>_matching_subset1_symD3.star`,
-`OUTPUT_DIR=opuset/<TM_LABEL>/fixed_subset1_symD3/`.
+For M use an unexpanded training STAR and its corresponding pose checkpoint.
+Phase 8c rejects duplicate image IDs. De-expanding only the selection leaves an
+ambiguous mapping to the expanded training poses.
 
 ## Quick SLURM Submission
 
@@ -645,9 +621,8 @@ sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/train_opuset.slur
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/analyze_opuset.slurm"                # 8.3 dsdsh analyze + eval_vol (kmeans maps)
 #    -> 8.4 Gate 3: compare_to_template.py + state_consistency.py + UMAP + ChimeraX gallery
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",SELECT_CLUSTERS="..." "$SKILL_DIR/scripts/select_state.slurm"  # 8.5 sel star (refined poses)
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=1 "$SKILL_DIR/scripts/train_opuset_fixed.slurm"  # 8.6 half1
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",FIXED_SUBSET_LABEL=2 "$SKILL_DIR/scripts/train_opuset_fixed.slurm"  # 8.6 half2
-# Wait for both half-map jobs, then Phase 8d:
+sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",ANALYZE_EPOCH="${ANALYZE_EPOCH:?set reviewed epoch}" "$SKILL_DIR/scripts/reconstruct_m_halfmaps.slurm"
+# After successful reconstruction, verify the bundle and make the M mask.
 sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/prepare_m_halfmaps.slurm"
 # Gate 4: create/verify M_MASK and measure FSC before M refinement.
 ```
@@ -716,8 +691,7 @@ project/                              # = $WORK_DIR
 │   ├── config.pkl                   # model configuration
 │   ├── run.log                      # training log
 │   └── analyze.<N-1>/               # analysis output
-├── <output_dir>_subset1/             # Phase 8 fixed-mode on rlnRandomSubset=1 → half1
-├── <output_dir>_subset2/             # Phase 8 fixed-mode on rlnRandomSubset=2 → half2
+├── opuset/<TM_LABEL>/m_inputs/       # unsymmetrized halves, consensus, poses.star, mask and QC
 ├── <template>_training_mask.mrc      # Phase 8: training-loss sphere mask
 │
 └── m/                                # M refinement (advanced.md); M_DIR in pipeline.conf
@@ -725,8 +699,8 @@ project/                              # = $WORK_DIR
     └── species/
         └── <species>_<hash>/         # WARP appends an 8-char hash
             ├── <species>.species     # MTools species metadata
-            ├── half1.mrc             # input half-map (from fixed-mode subset1)
-            ├── half2.mrc             # input half-map (from fixed-mode subset2)
+            ├── <species>_half1.mrc   # imported half 1
+            ├── <species>_half2.mrc   # imported half 2
             ├── mask.mrc              # thresholded molecule mask (NOT a sphere)
             ├── <species>_filt.mrc    # filtered consensus map (MCore output)
             ├── <species>_particles.star # refined per-particle poses (MCore output, WARP STAR)

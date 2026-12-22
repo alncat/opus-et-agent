@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Stdlib-only MCP (Model Context Protocol) stdio server for the OPUS-ET plugin.
 
-Exposes typed cryo-ET tools across the five OPUS-ET skills:
-  - Conductor & state: opus_preflight, opus_get_run_state, opus_next_action, opus_open_checkpoint,
-                       opus_record_checkpoint, opus_exclude_tomostar
-  - Validation:        opus_validate_phase
-  - Analysis:          opus_extract_config, opus_compute_fsc
-  - Visualization:     opus_gen_gallery_cxc, opus_gen_artiax_scene
-  - Safety guard:      opus_check_sbatch
+TOOLS defines the typed interface across the five OPUS-ET skills.
+Session filters that registry by host role before listing or dispatching tools.
 
 Uses newline-delimited JSON-RPC 2.0 over stdin/stdout (MCP stdio transport).
 Requires zero third-party packages to run; scientific tools invoke the workspace
@@ -157,31 +152,7 @@ def _tool_get_run_state(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _phase_script(phase, script=None):
-    """Read the scripts lists from the bundled manifest's restricted YAML subset."""
-    phases = {}
-    current = None
-    reading = False
-    for line in _skill_path("opus-et-warp", "scripts", "manifest.yml").read_text().splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if match := re.fullmatch(r'  "?([A-Za-z0-9.]+)"?:', line):
-            current = phases.setdefault(match[1], [])
-            reading = False
-        elif line.startswith("    ") and not line.startswith("      "):
-            reading = line.strip() == "scripts:"
-        elif reading and current is not None and line.startswith("      - "):
-            current.append(line[8:].strip())
-    # validate.sh defines the individual M phases outside the manifest.
-    for subphase, name in zip("abcde", phases["M"]):
-        phases["M" + subphase] = [name]
-    choices = phases.get(phase, [])
-    if script is None and len(choices) == 1:
-        script = choices[0]
-    if phase == "6c" and script == "tm_pilot.slurm":
-        return script
-    if not script or script not in choices or script not in _mod("guard_sbatch").SCRIPT_REQUIRED_GATES:
-        raise ValueError(f"Expected a manifest script for phase {phase}: {choices}")
-    return script
+    return _mod("guard_sbatch").resolve_phase(phase, script)[1]
 
 
 def _tool_next_action(args):
@@ -190,12 +161,13 @@ def _tool_next_action(args):
     state = rs.load_state(work) if rs.state_path(work).exists() else rs.new_state(work)
     rs._check_project(state, work)
     phase = args["phase"]
-    script = _phase_script(phase, args.get("script"))
+    guard = _mod("guard_sbatch")
+    canonical, script = guard.resolve_phase(phase, args.get("script"))
     joint = script == "warp_m_refine.slurm"
     species = rs.normalize_species(args.get("species"))
     if not species and phase not in rs.SHARED_PHASES and not joint:
         return {"phase": phase, "next_action": "select_species"}
-    tracked = "tm_pilot" if script == "tm_pilot.slurm" else phase
+    tracked = phase if "members" in guard.PHASES[phase] else canonical
     key = "M" if joint else rs.phase_key(tracked, species)
     gates = _mod("guard_sbatch").SCRIPT_REQUIRED_GATES[script]
     return rs.next_action(state, key, gates, species, joint=joint)
@@ -299,6 +271,10 @@ def _tool_validate_phase(args: dict[str, Any]) -> dict[str, Any]:
         cmd.append("--config-only")
 
     env = os.environ.copy()
+    # Forward only the reconstruction settings used by the validator.
+    for key in ("ANALYZE_EPOCH", "M_RECON_DIR"):
+        if key in args.get("_reconstruction_exports", {}):
+            env[key] = str(args["_reconstruction_exports"][key])
     if args.get("pipeline_conf"):
         env["PIPELINE_CONF"] = str(args["pipeline_conf"])
 
@@ -538,13 +514,11 @@ def _tool_tm_auto_tune(args):
     if args.get("submit"):
         config = json.loads(spec.read_text())
         plan["submission"] = _tool_submit_phase({
-            "work_dir": args["work_dir"], "script": "tm_pilot.slurm", "phase": "6c",
+            "work_dir": args["work_dir"], "script": "tm_pilot.slurm", "phase": "tm_pilot",
             "skill_dir": args.get("skill_dir") or str(_skill_path("opus-et-warp")),
             "species_conf": str(Path(config["species_conf"]).resolve()),
-            "extra_exports": {"TM_TUNE_SPEC": str(spec), "OPUS_ET_PYTHON": _sci_python(),
-                              "OPUS_TM_TUNER": str(_skill_path("opus-et-analysis", "scripts", "tm_auto_tune.py"))},
             "request_id": args.get("request_id") or hashlib.sha256(spec.read_bytes()).hexdigest(),
-        })
+        }, sweep_spec=spec)
     return plan
 
 
@@ -615,7 +589,7 @@ def _check_submission_inputs(state, inputs, gates, species, joint):
                     raise ValueError(f"Job {kind} differs from the reviewed configuration for {gate}")
 
 
-def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
+def _tool_submit_phase(args: dict[str, Any], *, sweep_spec=None) -> dict[str, Any]:
     rs = _mod("run_state")
     guard = _mod("guard_sbatch")
     work_dir = Path(args["work_dir"]).resolve()
@@ -626,7 +600,7 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
     species = rs.normalize_species(args.get("species"))
     skill_dir = Path(args["skill_dir"]).resolve() if args.get("skill_dir") else _skill_path("opus-et-warp")
     supplied = Path(args["script"])
-    name = _phase_script(phase, supplied.name)
+    canonical, name = guard.resolve_phase(phase, supplied.name)
     script_path = skill_dir / "scripts" / name
     if supplied != Path(name) and (work_dir / supplied).resolve() != script_path.resolve():
         raise ValueError("Script must match the configured skill_dir/scripts path")
@@ -652,7 +626,27 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
         exports.append(f"SPECIES_CONF={species_conf}")
     if species is not None:
         exports.append(f"TM_LABEL={species}")
-    extra_exports = args.get("extra_exports") or {}
+    extra_exports = dict(args.get("extra_exports") or {})
+    script_args = []
+    if "TM_TUNE_SPEC" in extra_exports:
+        raise ValueError("Use opus_tm_auto_tune to validate and submit a sweep")
+    if canonical == "tm_pilot":
+        if sweep_spec is not None:
+            extra_exports.update(TM_TUNE_SPEC=str(sweep_spec), OPUS_ET_PYTHON=_sci_python(),
+                                 OPUS_TM_TUNER=str(_skill_path("opus-et-analysis", "scripts", "tm_auto_tune.py")))
+        else:
+            tomo = args.get("tomo", "")
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tomo) or tomo.endswith(".tomostar"):
+                raise ValueError("Provide tomo as one tomostar basename without extension")
+            script_args.append(tomo)
+    elif "tomo" in args:
+        raise ValueError("tomo applies only to tm_pilot")
+    if canonical == "select_state":
+        indices = str(extra_exports.get("SELECT_CLUSTERS", "")).split()
+        if (not indices or any(not re.fullmatch(r"0|[1-9][0-9]*", k) for k in indices)
+                or len(set(indices)) != len(indices)):
+            raise ValueError("SELECT_CLUSTERS requires distinct space-separated nonnegative cluster indices")
+        extra_exports["SELECT_CLUSTERS"] = " ".join(indices)
     for k, v in sorted(extra_exports.items()):
         if k in ("TM_LABEL", "SPECIES_CONF", "SKILL_DIR"):
             raise ValueError(f"Use the dedicated setting for {k}")
@@ -667,11 +661,11 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
         argv += ["--partition", str(args["partition"])]
     if args.get("gres"):
         argv += ["--gres", str(args["gres"])]
-    argv += [f"--export={','.join(exports)}", str(script_path)]
+    argv += [f"--export={','.join(exports)}", str(script_path), *script_args]
     command_line = shlex.join(argv)
 
     joint = script_path.name == "warp_m_refine.slurm"
-    tracked_phase = "tm_pilot" if script_path.name == "tm_pilot.slurm" else phase
+    tracked_phase = phase if "members" in guard.PHASES[phase] else canonical
     key = "M" if joint else rs.phase_key(tracked_phase, species)
     inputs = rs.fingerprint(pipeline=skill_dir / "pipeline.conf", script=script_path,
                             species=conf if phase not in rs.SHARED_PHASES and conf.is_file() else None)
@@ -704,7 +698,7 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
 
         # Validate the exact configuration used by the job, including dry runs.
         val_args: dict[str, Any] = {
-            "phase": phase,
+            "phase": canonical,
             "work_dir": str(work_dir),
             "assume_env": True,
         }
@@ -715,8 +709,10 @@ def _tool_submit_phase(args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Validate the same pipeline.conf that the submitted script will source")
         if not species_conf and conf.is_file():
             val_args["species_conf"] = str(conf)
-        if phase == "5c" and script_path.name == "warp_geometry_qc.slurm":
+        if canonical in {"3c", "3.5", "5c"}:
             val_args["before_submit"] = True
+        if canonical == "8c":
+            val_args["_reconstruction_exports"] = extra_exports
         validation = _tool_validate_phase(val_args)
         if validation["returncode"] != 0:
             checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
@@ -1055,6 +1051,7 @@ TOOLS: list[dict[str, Any]] = [
                 "pipeline_conf": {"type": "string", "description": "Path to pipeline.conf override."},
                 "work_dir": {"type": "string", "description": "Working directory in which to run validate.sh."},
                 "assume_env": {"type": "boolean", "default": False},
+                "before_submit": {"type": "boolean", "description": "Check producer inputs before phases 3c, 3.5 or 5c generate outputs."},
                 "dry_run": {"type": "boolean", "default": False},
                 "config_only": {"type": "boolean", "default": False},
             },
@@ -1098,7 +1095,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "opus_compute_fsc",
-        "description": "Compute gold-standard masked FSC (with phase-randomization correction by default) between two half-maps for Gate-4 resolution sign-off.",
+        "description": "Compute masked half-map FSC with phase-randomization correction by default. Shared-model Phase 8c halves give diagnostic FSC. Gold-standard resolution requires independent refinement.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1217,7 +1214,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "work_dir": {"type": "string", "description": "Project directory containing .opus_run_state.json."},
-                "phase": {"type": "string", "description": "Phase id (e.g. '1', '3.5', '6a', '7', '8b', 'M')."},
+                "phase": {"type": "string", "description": "Manifest phase, including tm_pilot, select_state and Ma through Me."},
                 "script": {"type": "string", "description": "SLURM script basename (e.g. 'warp_ts_ctf.slurm') or path."},
                 "skill_dir": {"type": "string", "description": "Optional absolute opus-et-warp directory (defaults to plugin skill)."},
                 "species": {"type": "string", "description": "Optional species label (e.g. 'ribo', 'fas') for multi-species tracking."},
@@ -1225,7 +1222,8 @@ TOOLS: list[dict[str, Any]] = [
                 "pipeline_conf": {"type": "string", "description": "Optional path to pipeline.conf for pre-submit validation."},
                 "partition": {"type": "string", "description": "Optional SLURM --partition override."},
                 "gres": {"type": "string", "description": "Optional SLURM --gres override (e.g. 'gpu:4')."},
-                "extra_exports": {"type": "object", "description": "Optional extra key=value --export overrides (e.g. FIXED_SUBSET_LABEL)."},
+                "tomo": {"type": "string", "description": "Required for tm_pilot. Active tomostar basename without extension."},
+                "extra_exports": {"type": "object", "description": "For select_state, supply SELECT_CLUSTERS as approved space-separated indices. For 8c, pin ANALYZE_EPOCH and optionally supply M_SELECTION_STAR and M_RECON_DIR."},
                 "request_id": {"type": "string", "description": "Stable logical submission ID. Reuse on retry; use a new ID for an intentional new run."},
                 "dry_run": {"type": "boolean", "default": False},
             },
@@ -1285,7 +1283,7 @@ HANDLERS = {
 # JSON-RPC 2.0 / MCP dispatcher
 # ---------------------------------------------------------------------------
 
-CLUSTER_TOOLS = {"opus_next_action", "opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
+CLUSTER_TOOLS = {"opus_check_sbatch", "opus_next_action", "opus_preflight", "opus_get_run_state", "opus_open_checkpoint",
                  "opus_record_checkpoint", "opus_exclude_tomostar", "opus_validate_phase",
                  "opus_diagnose_job", "opus_submit_phase", "opus_poll_jobs", "opus_tm_auto_tune",
                  "opus_train", "opus_analyze", "opus_check_geometry"}

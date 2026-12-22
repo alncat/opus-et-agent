@@ -12,7 +12,6 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPTS="$SCRIPT_DIR/scripts"
-MANIFEST="$SCRIPTS/manifest.yml"
 ERRORS=0
 WARNINGS=0
 
@@ -125,205 +124,37 @@ need_phase() {
     return 1
 }
 
-# Read simple manifest.yml fields without requiring PyYAML. The manifest uses a
-# deliberately small YAML subset: phases -> phase -> scalar/list fields.
-manifest_field() {
-    local phase="${1:-all}" field="$2"
-    [ ! -f "$MANIFEST" ] && return 1
-    python3 - "$MANIFEST" "$phase" "$field" <<'PY' 2>/dev/null
-import re
-import sys
-
-path, phase, field = sys.argv[1:4]
-phases = {}
-order = []
-current_phase = None
-current_field = None
-in_phases = False
-
-def clean_scalar(value):
-    value = value.strip()
-    if not value:
-        return ""
-    if (value[0:1], value[-1:]) in [(('"', '"')), (("'", "'"))]:
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-with open(path, encoding="utf-8") as fh:
-    for raw in fh:
-        line = raw.rstrip("\n")
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if re.match(r"^phases:\s*$", line):
-            in_phases = True
-            continue
-        if not in_phases:
-            continue
-
-        match = re.match(r"^  ([\"']?[A-Za-z0-9.]+[\"']?):\s*$", line)
-        if match:
-            key = clean_scalar(match.group(1))
-            phases[key] = {}
-            order.append(key)
-            current_phase = key
-            current_field = None
-            continue
-
-        match = re.match(r"^    ([A-Za-z_]+):\s*(.*)$", line)
-        if match and current_phase is not None:
-            current_field, value = match.group(1), clean_scalar(match.group(2))
-            if value == "":
-                phases[current_phase][current_field] = []
-            elif value.lower() in {"true", "false"}:
-                phases[current_phase][current_field] = value.lower()
-                current_field = None
-            else:
-                phases[current_phase][current_field] = value
-                current_field = None
-            continue
-
-        match = re.match(r"^      -\s*(.*)$", line)
-        if match and current_phase is not None and current_field is not None:
-            phases[current_phase].setdefault(current_field, []).append(clean_scalar(match.group(1)))
-
-def emit(value):
-    if isinstance(value, list):
-        print("\n".join(str(x) for x in value))
-    elif value is not None:
-        print(value)
-
-if phase in {"", "all"}:
-    items = []
-    for key in order:
-        value = phases.get(key, {}).get(field, [])
-        if isinstance(value, list):
-            items.extend(value)
-        elif value:
-            items.append(value)
-    if field == "required_vars":
-        items = list(dict.fromkeys(items))
-    emit(items)
-else:
-    emit(phases.get(phase, {}).get(field, ""))
-PY
-}
-
-phase_scripts() {
-    local phase="${1:-all}"
-    local scripts
-    scripts="$(manifest_field "$phase" scripts)"
-    if [ -n "$scripts" ]; then
-        echo "$scripts"
-        return 0
-    fi
-
-    case "$phase" in
-        1) echo "warp_frameseries_import.slurm" ;;
-        2) echo "warp_tiltseries_setup.slurm" ;;
-        3) echo "warp_export_stacks.slurm warp_aretomo_align_negate.slurm" ;;
-        3a) echo "warp_export_stacks.slurm" ;;
-        3b) echo "warp_aretomo_align_negate.slurm" ;;
-        3c) echo "warp_alignment_qc.slurm" ;;
-        3.5) echo "warp_update_tomo_dims.slurm" ;;
-        4) echo "warp_import_alignments.slurm" ;;
-        5) echo "warp_ts_ctf.slurm warp_ts_reconstruct.slurm" ;;
-        5a) echo "warp_ts_ctf.slurm" ;;
-        5b) echo "warp_ts_reconstruct.slurm" ;;
-        5c) echo "warp_geometry_qc.slurm" ;;
-        6) echo "gen_template_from_mrc.slurm gen_sphere_mask.slurm gen_tm_jobs_aretomo.slurm run_tm_sequential.slurm extract_tm_candidates_parallel.slurm convert_to_star.slurm convert_pytom_to_warp.slurm" ;;
-        6a) echo "gen_template_from_mrc.slurm" ;;
-        6b) echo "gen_sphere_mask.slurm" ;;
-        6c) echo "gen_tm_jobs_aretomo.slurm" ;;
-        6d) echo "run_tm_sequential.slurm" ;;
-        6e) echo "extract_tm_candidates_parallel.slurm" ;;
-        6f) echo "convert_to_star.slurm" ;;
-        6g) echo "convert_pytom_to_warp.slurm" ;;
-        7) echo "warp_export_particles.slurm" ;;
-        8) echo "gen_training_mask.slurm train_opuset.slurm train_opuset_fixed.slurm prepare_m_halfmaps.slurm" ;;
-        8a) echo "gen_training_mask.slurm" ;;
-        8b) echo "train_opuset.slurm" ;;
-        8c) echo "train_opuset_fixed.slurm" ;;
-        8d) echo "prepare_m_halfmaps.slurm" ;;
-        M) echo "warp_m_setup.slurm warp_m_create_species.slurm warp_m_refine.slurm warp_m_update_mask.slurm warp_m_export.slurm" ;;
-        Ma) echo "warp_m_setup.slurm" ;;
-        Mb) echo "warp_m_create_species.slurm" ;;
-        Mc) echo "warp_m_refine.slurm" ;;
-        Md) echo "warp_m_update_mask.slurm" ;;
-        Me) echo "warp_m_export.slurm" ;;
-        ""|all) echo "warp_frameseries_import.slurm warp_tiltseries_setup.slurm warp_export_stacks.slurm warp_aretomo_align_negate.slurm warp_update_tomo_dims.slurm warp_import_alignments.slurm warp_ts_ctf.slurm warp_ts_reconstruct.slurm gen_template_from_mrc.slurm gen_sphere_mask.slurm gen_tm_jobs_aretomo.slurm run_tm_sequential.slurm extract_tm_candidates_parallel.slurm convert_to_star.slurm convert_pytom_to_warp.slurm warp_export_particles.slurm gen_training_mask.slurm train_opuset.slurm train_opuset_fixed.slurm prepare_m_halfmaps.slurm warp_m_setup.slurm warp_m_create_species.slurm warp_m_refine.slurm warp_m_update_mask.slurm warp_m_export.slurm" ;;
-        *) echo "ERROR: unknown phase '$phase'" >&2 ;;
+# Read once. No eval, and no fallback that can silently skip a gate or check.
+[ "$PHASE" = all ] && PHASE=""
+if metadata=$(python3 "$SCRIPTS/phase_manifest.py" "${PHASE:-all}" 2>&1); then
+    pass "Loaded manifest.yml"
+else
+    fail "Invalid phase manifest: $metadata"
+    metadata=""
+fi
+while IFS='=' read -r key value; do
+    case "$key" in
+        scripts) phase_scripts="$value" ;;
+        requires_species) phase_species="$value" ;;
+        required_vars) phase_vars="$value" ;;
+        required_tools) phase_tools="$value" ;;
+        checks) phase_checks="$value" ;;
+        exclusions) phase_exclusions="$value" ;;
     esac
-}
+done <<< "$metadata"
 
-phase_requires_species() {
-    local phase="${1:-all}"
-    local value
-    value="$(manifest_field "$phase" requires_species)"
-    if [ -n "$value" ]; then
-        echo "$value"
-        return 0
-    fi
+need_species() { [ "$phase_species" = true ]; }
+needs_check() { [[ " $phase_checks " == *" $1 "* ]]; }
 
-    case "$phase" in
-        ""|all) echo "true" ;;
-        6|6a|6b|6c|6d|6e|6f|6g|7|8|8a|8b|8c|8d|M|Ma|Mb|Mc|Md|Me) echo "true" ;;
-        *) echo "false" ;;
+submission_example() {
+    local exports="ALL,SKILL_DIR=$SCRIPT_DIR" args=""
+    if need_species; then exports="$exports,SPECIES_CONF=$SPECIES_CONF"; fi
+    case "$1" in
+        tm_pilot.slurm) args=' "${TOMO:?set the tomostar basename}"' ;;
+        reconstruct_m_halfmaps.slurm) exports="$exports,"'ANALYZE_EPOCH=${ANALYZE_EPOCH:?set reviewed epoch}' ;;
+        select_state.slurm) exports="$exports,"'SELECT_CLUSTERS=${SELECT_CLUSTERS:?set approved indices}' ;;
     esac
-}
-
-phase_required_vars() {
-    local phase="${1:-all}"
-    local vars
-    vars="$(manifest_field "$phase" required_vars)"
-    if [ -n "$vars" ]; then
-        echo "$vars"
-        return 0
-    fi
-    case "$phase" in
-        3a) echo "WORK_DIR WARP_DIR CONDA_LIB BINNING_FACTOR" | tr ' ' '\n' ;;
-        3b) echo "WORK_DIR ARETOMO_EXE BINNING_FACTOR TOMO_DIM_Z" | tr ' ' '\n' ;;
-        5a) echo "WORK_DIR WARP_DIR CONDA_LIB CTF_RANGE_MAX CTF_WINDOW MDOC_DIR" | tr ' ' '\n' ;;
-        5b) echo "WORK_DIR WARP_DIR CONDA_LIB BINNING_FACTOR" | tr ' ' '\n' ;;
-        6a) echo "WORK_DIR ANGPIX BINNING_FACTOR TM_LABEL INPUT_MRC MAP_ANGPIX TM_BOX_SIZE" | tr ' ' '\n' ;;
-        6b) echo "WORK_DIR TEMPLATE_MRC TM_MASK_MRC DIAMETER MASK_SIGMA" | tr ' ' '\n' ;;
-        6c) echo "WORK_DIR TOMOSTAR_DIR TILTSTACK_DIR TEMPLATE_MRC TM_MASK_MRC ANGLE_LIST DEFAULT_Z_START TM_LABEL" | tr ' ' '\n' ;;
-        6d) echo "WORK_DIR TM_JOBS_DIR TM_SPLIT_X TM_SPLIT_Y TM_SPLIT_Z" | tr ' ' '\n' ;;
-        6e) echo "WORK_DIR TM_JOBS_DIR TM_PARTICLES_DIR NUM_CANDIDATES EXTRACT_MASK_RADIUS TEMPLATE MIN_SCORE" | tr ' ' '\n' ;;
-        6f) echo "WORK_DIR TM_PARTICLES_DIR TM_STAR_DIR ANGPIX BINNING_FACTOR COORDS_ANGPIX" | tr ' ' '\n' ;;
-        6g) echo "WORK_DIR TM_STAR_DIR TM_WARP_DIR OPUSET_ENV" | tr ' ' '\n' ;;
-    esac
-}
-
-phase_required_tools() {
-    local phase="${1:-all}"
-    local tools
-    tools="$(manifest_field "$phase" required_tools)"
-    if [ -n "$tools" ]; then
-        echo "$tools"
-        return 0
-    fi
-    case "$phase" in
-        3a) echo "WarpTools" ;;
-        3b) echo "AreTomo2 headerPyTom" | tr ' ' '\n' ;;
-        5a|5b) echo "WarpTools" ;;
-        6a) echo "create_template.py" ;;
-        6b) echo "headerPyTom create_mask.py" | tr ' ' '\n' ;;
-        6c) echo "headerPyTom" ;;
-        6d) echo "localization.py" ;;
-        6f) echo "convert.py" ;;
-        6g) echo "dsdsh" ;;
-    esac
-}
-
-need_species() {
-    # exit 0 (true) if species vars are needed for this --phase
-    [ -z "$PHASE" ] && return 0
-    local result=$(phase_requires_species "$PHASE")
-    [ "$result" = "true" ] && return 0
-    return 1
+    echo "  sbatch --export=\"$exports\" \"$SCRIPT_DIR/scripts/$1\"$args"
 }
 
 need_tool() {
@@ -405,17 +236,27 @@ check_exclusions() {
     fi
 }
 if [ "$CONFIG_ONLY" != 1 ] && [ -f "${WORK_DIR:-}/.opus_run_state.json" ]; then
-    case "$PHASE" in ""|2|3*|4|5*|6|6c) check_exclusions tomostar "${TOMOSTAR_DIR:-}";; esac
-    case "$PHASE" in ""|6|6d|6e) check_exclusions jobs "${TM_JOBS_DIR:-}";; esac
-    case "$PHASE" in ""|6|6f) check_exclusions particles "${TM_PARTICLES_DIR:-}";; esac
-    case "$PHASE" in ""|6|6g) check_exclusions star "${TM_STAR_DIR:-}";; esac
-    case "$PHASE" in ""|7) check_exclusions export "${TM_WARP_DIR:-}";; esac
+    for kind in $phase_exclusions; do
+        case "$kind" in
+            tomostar) check_exclusions "$kind" "${TOMOSTAR_DIR:-}" ;;
+            jobs) check_exclusions "$kind" "${TM_JOBS_DIR:-}" ;;
+            particles) check_exclusions "$kind" "${TM_PARTICLES_DIR:-}" ;;
+            star) check_exclusions "$kind" "${TM_STAR_DIR:-}" ;;
+            export) check_exclusions "$kind" "${TM_WARP_DIR:-}" ;;
+        esac
+    done
 fi
 
 # 2. Placeholder and manifest checks
 # =============================================================================
 banner "2. Placeholder and manifest checks"
 if [ "$CONFIG_ONLY" != "1" ]; then
+
+# The selected epoch may come from the job export. Training and general
+# config validation can run before a scientist chooses that epoch.
+if [[ "$PHASE" == 8c && ! "${ANALYZE_EPOCH:-}" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    fail "Phase 8c requires ANALYZE_EPOCH set to the reviewed nonnegative epoch"
+fi
 
 for conf_file in "$PIPELINE_CONF"; do
     if [ ! -f "$conf_file" ]; then
@@ -440,12 +281,6 @@ if need_species && [ -f "$SPECIES_CONF" ]; then
     fi
 fi
 
-if [ -f "$MANIFEST" ]; then
-    pass "manifest.yml found"
-else
-    warn "manifest.yml not found; using built-in phase fallback"
-fi
-
 while IFS= read -r var_name; do
     [ -z "$var_name" ] && continue
     if [ -z "${!var_name+x}" ]; then
@@ -453,9 +288,9 @@ while IFS= read -r var_name; do
     elif [ -z "${!var_name}" ]; then
         fail "Required variable $var_name is empty for Phase ${PHASE:-all}"
     fi
-done < <(phase_required_vars "$PHASE")
+done < <(printf '%s\n' $phase_vars)
 
-for s in $(phase_scripts "$PHASE"); do
+for s in $phase_scripts; do
     script="$SCRIPTS/$s"
     [ ! -f "$script" ] && fail "Missing script: $s" && continue
     issues=$(scan_placeholders "$script")
@@ -550,7 +385,7 @@ if [ "$DRY_RUN" != "1" ]; then
                 fi
                 ;;
         esac
-    done < <(phase_required_tools "$PHASE")
+    done < <(printf '%s\n' $phase_tools)
   fi
 else
     banner "4. Required tools"
@@ -592,7 +427,16 @@ echo "  TOMO_DIMS:        ${TOMO_DIM_X:-?} × ${TOMO_DIM_Y:-?} × ${TOMO_DIM_Z:-
 
 # If AreTomo output exists, show actual binned dims
 ali_sample=$(find "$TILTSTACK_DIR" -name "*_ali.mrc" -type f -print -quit 2>/dev/null)
-if [ "$CONFIG_ONLY" != "1" ] && [ -n "$ali_sample" ] && [ -f "$TILTSERIES_SETTINGS" ]; then
+dim_args=()
+dim_status="Phase 3.5 done"
+if [[ "$BEFORE_SUBMIT" == 1 && "$PHASE" == 3.5 && "$CONFIG_ONLY" != 1 ]]; then
+    dim_args=(--inputs-only)
+    dim_status="Phase 3.5 inputs ready"
+    [ -n "$ali_sample" ] || fail "Phase 3.5 needs AreTomo *_ali.mrc volumes"
+    [ -f "$TILTSERIES_SETTINGS" ] || fail "Phase 3.5 needs tilt-series settings"
+fi
+# Alignment QC precedes the dimension update and only reads the tilt stacks.
+if [[ "$CONFIG_ONLY" != 1 && "$PHASE" != 3c && -n "$ali_sample" && -f "$TILTSERIES_SETTINGS" ]]; then
     ali_files=()
     while IFS= read -r -d '' ali_file; do
         ali_files+=("$ali_file")
@@ -600,8 +444,8 @@ if [ "$CONFIG_ONLY" != "1" ] && [ -n "$ali_sample" ] && [ -f "$TILTSERIES_SETTIN
     if check_output=$(conda run -n "$PYTOM_ENV" python \
         "$SCRIPTS/warp_settings.py" check-dimensions \
         "$TILTSERIES_SETTINGS" "${FRAMESERIES_DIR}.settings" \
-        "$ALIGN_ANGPIX" "${ali_files[@]}" 2>&1); then
-        pass "$check_output (Phase 3.5 done)"
+        "$ALIGN_ANGPIX" "${ali_files[@]}" "${dim_args[@]}" 2>&1); then
+        pass "$check_output ($dim_status)"
     else
         fail "Phase 3.5 geometry mismatch: $check_output"
     fi
@@ -656,7 +500,7 @@ fi
 
 # Box sanity (species vars only)
 if need_species; then
-    if need_phase 6 && is_number "$TM_BOX_SIZE" && is_number "$ALIGN_ANGPIX" && is_number "$DIAMETER"; then
+    if needs_check tm_box && is_number "$TM_BOX_SIZE" && is_number "$ALIGN_ANGPIX" && is_number "$DIAMETER"; then
         tm_box_ang=$(awk "BEGIN {printf \"%.0f\", $TM_BOX_SIZE * $ALIGN_ANGPIX}")
         if awk "BEGIN {exit !($tm_box_ang >= $DIAMETER)}"; then
             pass "TM box covers particle: ${tm_box_ang}Å ≥ ${DIAMETER}Å"
@@ -785,7 +629,7 @@ if [ "$DRY_RUN" != "1" ]; then
 
     # Phase 3c: AreTomo reports no residual for a global alignment and its shift
     # track cannot tell a stage jump from a lost track; the image check decides.
-    if need_phase 3c || need_phase 4 || [[ "$PHASE" == 5* ]] || [[ "$PHASE" == 6* ]] || need_phase 7 || [ -z "$PHASE" ]; then
+    if needs_check alignment; then
         aln_total=0; aln_have=0
         for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
             [ -f "$ts_file" ] || continue
@@ -793,7 +637,18 @@ if [ "$DRY_RUN" != "1" ]; then
             ts_name=$(basename "$ts_file" .tomostar)
             [ -f "$TILTSTACK_DIR/$ts_name/$ts_name.xf" ] && ((aln_have++))
         done
-        if [ "$aln_total" -gt 0 ] && [ "$aln_have" -eq "$aln_total" ]; then
+        if [[ "$BEFORE_SUBMIT" == 1 && "$PHASE" == 3c ]]; then
+            [ "$aln_total" -gt 0 ] || fail "Phase 3c alignment QC has no active tomostars"
+            for ts_file in "$TOMOSTAR_DIR"/*.tomostar; do
+                [ -f "$ts_file" ] || continue
+                ts_name=$(basename "$ts_file" .tomostar)
+                for suffix in st xf rawtlt; do
+                    input="$TILTSTACK_DIR/$ts_name/$ts_name.$suffix"
+                    [ -f "$input" ] || fail "Phase 3c alignment QC missing input: $input"
+                done
+            done
+            info "Phase 3c alignment QC will generate a new report"
+        elif [ "$aln_total" -gt 0 ] && [ "$aln_have" -eq "$aln_total" ]; then
             aln_done=0
             aln_tsv="$WORK_DIR/gate1_qc/alignment_metrics.tsv"
             if [ ! -f "$aln_tsv" ]; then
@@ -839,6 +694,8 @@ sys.exit(0 if valid else 1)
                 fi
             fi
             json_record phase_completion "alignment QC" "3c" "$aln_done" "$aln_total"
+        elif [ -n "$PHASE" ]; then
+            fail "Phase 3c alignment QC needs .xf files for all active series ($aln_have/$aln_total found)"
         fi
     fi
 
@@ -847,7 +704,7 @@ sys.exit(0 if valid else 1)
         "$WORK_DIR/warp_tiltseries/reconstruction/__TS__"_*Apx.mrc
 
     # Once both volumes exist, require image geometry QC before Phase 6.
-    if need_phase 5c || [[ "$PHASE" == 6* ]] || need_phase 7 || [ -z "$PHASE" ]; then
+    if needs_check geometry; then
         phase3_ok=0; phase5_ok=0; ts_total=0
         # Pre-count for progress bar
         ts_cmp_count=0
@@ -868,7 +725,7 @@ sys.exit(0 if valid else 1)
                compgen -G "$TILTSTACK_DIR/$ts_name/${ts_name}.xf" >/dev/null 2>&1; then
                 ((phase3_ok++))
             fi
-            if compgen -G "$WORK_DIR/warp_tiltseries/reconstruction/${ts_name}_"*Apx.mrc >/dev/null 2>&1; then
+            if compgen -G "$PROCESSING_DIR/reconstruction/${ts_name}_*Apx.mrc" >/dev/null 2>&1; then
                 ((phase5_ok++))
             fi
         done
@@ -932,6 +789,8 @@ sys.exit(0 if valid else 1)
                 fi
             fi
             json_record phase_completion "image geometry QC" "5c" "$geom_done" "$ts_total"
+        elif [ -n "$PHASE" ]; then
+            fail "Phase 5c geometry QC needs complete active inputs ($phase3_ok/$ts_total aligned, $phase5_ok/$ts_total reconstructed)"
         fi
     fi
 
@@ -974,9 +833,17 @@ sys.exit(0 if valid else 1)
         check_phase_output "8b" "training output" \
             "$WORK_DIR/$OUTPUT_DIR"/weights.*.pkl
 
-        check_phase_output "8d" "half-maps for M" \
-            "$WORK_DIR/opuset/$TM_LABEL/half1.mrc" \
-            "$WORK_DIR/opuset/$TM_LABEL/half2.mrc"
+        if [ -n "${M_RECON_DIR:-}" ]; then
+            check_phase_output "8c" "direct reconstruction" \
+                "$M_RECON_DIR/half1.mrc" "$M_RECON_DIR/half2.mrc" \
+                "$M_RECON_DIR/poses.star" "$M_RECON_DIR/consensus.mrc" "$M_RECON_DIR/reconstruction.json"
+            check_phase_output "8d" "M mask and verified inputs" \
+                "$M_RECON_DIR/halfmap_mask.mrc" "$M_RECON_DIR/inputs.sha256"
+        else
+            check_phase_output "8d" "half-maps for M" \
+                "${M_HALF1:-$WORK_DIR/opuset/$TM_LABEL/half1.mrc}" \
+                "${M_HALF2:-$WORK_DIR/opuset/$TM_LABEL/half2.mrc}"
+        fi
     fi
 else
     info "Skipped in --dry-run mode"
@@ -1023,8 +890,8 @@ if [ "$DRY_RUN" = "1" ] && [ "$CONFIG_ONLY" != "1" ]; then
     fi
     echo ""
     echo "  ── Slurm submit commands ──"
-    for s in $(phase_scripts "$PHASE"); do
-        echo "  sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/$s\""
+    for s in $phase_scripts; do
+        submission_example "$s"
     done
     echo ""
     echo "  ── Key command preview ──"
@@ -1085,21 +952,16 @@ if [ "$DRY_RUN" = "1" ] && [ "$CONFIG_ONLY" != "1" ]; then
             echo "    --datadir '$(dirname $DATADIR)' --angpix ${ANGPIX:-(auto)} --downfrac ${DOWNSAMPLE_FRAC:-1.} --warp --tilt-range ${TILT_RANGE:-(auto)} --tilt-step ${TILT_STEP:-(auto)}"
             ;;
         8c)
-            echo "  torchrun --nproc_per_node=$NUM_GPUS -m cryodrgn.commands.train_tomo_dist \\"
-            echo "    ... --encode-mode fixed --downfrac 1. --valfrac 0.0 → '$WORK_DIR/opuset/$TM_LABEL/fixed_subset${FIXED_SUBSET_LABEL:-1}/'"
+            echo "  reconstruct_m_halfmaps.slurm: pose.${ANALYZE_EPOCH:-<epoch>}.pkl + selected STAR + 3DCTFs → ${M_RECON_DIR:-<M_RECON_DIR>}"
             ;;
         8d)
-            echo "  Find half-maps: opuset/$TM_LABEL/fixed_*subset*/tmp0.mrc"
-            echo "    → link to opuset/$TM_LABEL/half1.mrc, half2.mrc"
-            echo "  dsdsh create_mask half1.mrc --threshold ${M_HALFMAP_THRESHOLD:-<user-set>} 
-"
-            echo "    → opuset/$TM_LABEL/halfmap_mask.mrc"
+            echo "  prepare_m_halfmaps.slurm: verify reconstruction and generate M mask"
             ;;
         8)
             echo "  dsdsh create_mask (sample subtomo from DATADIR) -o '$TRAINING_MASK_MRC' --sphere-radius ${SPHERE_RADIUS:-<auto>} --soft-edge $MASK_SOFT_EDGE"
             echo "  torchrun --nproc_per_node=$NUM_GPUS -m cryodrgn.commands.train_tomo_dist --encode-mode grad ..."
-            echo "  torchrun --nproc_per_node=$NUM_GPUS -m cryodrgn.commands.train_tomo_dist --encode-mode fixed ..."
-            echo "  prepare_m_halfmaps.slurm (8d): link half-maps + create mask → ready for M refinement"
+            echo "  reconstruct_m_halfmaps.slurm (8c): direct CPU half-maps, consensus and poses.star"
+            echo "  prepare_m_halfmaps.slurm (8d): verify maps + create mask → ready for M refinement"
             ;;
         Ma)
             echo "  WarpTools create_population --name $POPULATION_NAME"
@@ -1109,7 +971,7 @@ if [ "$DRY_RUN" = "1" ] && [ "$CONFIG_ONLY" != "1" ]; then
             echo "  MTools create_species --population ${M_DIR:-m}/$POPULATION_NAME.population"
             echo "    --name $SPECIES_BASE --diameter $DIAMETER --sym $SYM --lowpass $LOWPASS"
             echo "    --half1 $M_HALF1 --half2 $M_HALF2 --mask $M_MASK"
-            echo "    --particles $M_PARTICLES_STAR"
+            echo "    --particles_relion $M_PARTICLES_STAR"
             ;;
         Mc) echo "  MTools refine --population ${M_DIR:-m}/$POPULATION_NAME.population --source $SOURCE_NAME  (iterative, re-submit each pass)" ;;
         Md) echo "  MTools update_mask --population ${M_DIR:-m}/$POPULATION_NAME.population --species $SPECIES_BASE --threshold $M_MASK_THRESHOLD" ;;
@@ -1145,8 +1007,8 @@ if [ "$ERRORS" -eq 0 ]; then
     elif [ -n "$PHASE" ]; then
         echo ""
         echo "Next: submit Phase $PHASE:"
-        for s in $(phase_scripts "$PHASE"); do
-            echo "  sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/$s\""
+        for s in $phase_scripts; do
+            submission_example "$s"
         done
     else
         echo ""

@@ -12,10 +12,7 @@
 # =============================================================================
 # Phase 8d: Prepare Half-Maps for M Refinement
 # =============================================================================
-# 1. Finds half-maps from fixed-mode training (fixed_*_subset*/tmp0.mrc)
-# 2. Links them as opuset/TM_LABEL/half1.mrc and half2.mrc
-# 3. Creates a mask from half1 using a user-specified density threshold
-# =============================================================================
+# Verify the direct reconstruction and prepare a binary mask for M.
 
 echo "============================================================"
 echo "Prepare Half-Maps for M Refinement"
@@ -42,12 +39,41 @@ M_HALFMAP_THRESHOLD="${M_HALFMAP_THRESHOLD:-}"
 echo "Setting up environment..."
 
 source ~/.bashrc
-conda activate "$OPUSET_ENV"
+conda activate "$OPUSET_ENV" || exit 1
 
 cd "$WORK_DIR" || exit 1
 echo "Working directory: $(pwd)"
 echo ""
 
+# The direct path never searches for old fixed-subset maps.
+if [[ -z "${M_INPUT_HALF1:-}" && -z "${M_INPUT_HALF2:-}" ]]; then
+    set -eu
+    : "${M_RECON_DIR:?Set M_RECON_DIR in species.conf}"
+    python "$SCRIPT_DIR/scripts/reconstruct_m_halfmaps.py" verify "$M_RECON_DIR"
+    [[ "$M_HALF1" -ef "$M_RECON_DIR/half1.mrc" && "$M_HALF2" -ef "$M_RECON_DIR/half2.mrc" &&
+       "$M_PARTICLES_STAR" -ef "$M_RECON_DIR/poses.star" && "$M_MASK" == "$M_RECON_DIR/halfmap_mask.mrc" ]] ||
+       { echo "ERROR: M inputs must refer to the same reconstruction directory"; exit 1; }
+    # Generate a binary M mask. Use a separate soft mask for diagnostic FSC.
+    tool="${M_MASK_TOOL:-$SCRIPT_DIR/../opus-et-analysis/scripts/gen_mask_from_map.py}"
+    tmp=$(mktemp -d "$M_RECON_DIR/.mask.XXXXXXXX")
+    trap 'rm -f "$tmp/mask.mrc" "$tmp/overlay.png" "$tmp/inputs.sha256"; rmdir "$tmp"' EXIT
+    args=(--map "$M_RECON_DIR/consensus.mrc" --soft-edge 0 --dilate 1 --out "$tmp/mask.mrc" --qc "$tmp/overlay.png")
+    if [[ -n "${M_HALFMAP_THRESHOLD:-}" ]]; then args+=(--threshold "$M_HALFMAP_THRESHOLD"); fi
+    python "$tool" "${args[@]}"
+    python "$SCRIPT_DIR/scripts/reconstruct_m_halfmaps.py" check-mask "$M_RECON_DIR" "$tmp/mask.mrc"
+    mv "$tmp/mask.mrc" "$M_MASK"
+    mv "$tmp/overlay.png" "$M_RECON_DIR/mask_overlay.png"
+    (cd "$M_RECON_DIR" && sha256sum half1.mrc half2.mrc poses.star halfmap_mask.mrc) > "$tmp/inputs.sha256"
+    mv "$tmp/inputs.sha256" "$M_RECON_DIR/inputs.sha256"
+    echo "Gate 4: inspect $M_MASK and the two half-maps before M."
+    exit 0
+fi
+
+# Compatibility for an explicitly supplied external pair with disjoint particle STARs.
+if [[ -z "${M_INPUT_HALF1:-}" || -z "${M_INPUT_HALF2:-}" || -n "${M_RECON_DIR:-}" ]]; then
+    echo "ERROR: supply both external maps and unset M_RECON_DIR, or use the Phase 8c bundle."
+    exit 1
+fi
 if ! command -v dsdsh >/dev/null 2>&1; then
     echo "ERROR: dsdsh not found after activating $OPUSET_ENV"
     exit 1
@@ -60,8 +86,8 @@ fi
 HALFMAP_BASE="$WORK_DIR/opuset/$TM_LABEL"
 
 # Use the intended subset pair, never the first two files from multiple runs.
-HALF1="${M_INPUT_HALF1:-$HALFMAP_BASE/fixed_subset1/tmp0.mrc}"
-HALF2="${M_INPUT_HALF2:-$HALFMAP_BASE/fixed_subset2/tmp0.mrc}"
+HALF1="$M_INPUT_HALF1"
+HALF2="$M_INPUT_HALF2"
 for half in "$HALF1" "$HALF2"; do
     if [ ! -s "$half" ]; then
         echo "ERROR: Missing or empty half-map: $half"

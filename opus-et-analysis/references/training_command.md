@@ -61,7 +61,7 @@ python <skill-dir>/scripts/generate_train_cmd.py \
 **`--angpix` here must be the subtomogram pixel size (`OUTPUT_ANGPIX` = the
 export STAR's `rlnDetectorPixelSize`), NOT the raw tilt-series pixel size
 (e.g. 3.37) — OPUS-ET computes the CTF from `--angpix`, and this value also
-feeds the pose-pkl `--Apix` below. See memory `opus-et-angpix-ctf`.
+feeds the pose-pkl `--Apix` below. See [the training script](../../opus-et-warp/scripts/train_opuset.slurm).
 
 The generated script will auto-detect the subtomogram box size and include a section to create the pose pkl:
 ```bash
@@ -76,7 +76,7 @@ dsd parse_pose_star ${STAR_FILE} \
     -o ${POSE_PKL}
 ```
 
-**Note:** The box size (176 in this example) is automatically detected by reading the first subtomogram's MRC header — this is the **subtomogram box** (`SUBTOMO_BOX_SIZE`), which OPUS-ET's `PoseTracker` uses to scale translations. It is unrelated to `TEMPLATERES` (the decoder output size, set separately below) even though both can coincidentally be powers of two — do not substitute one for the other. You can override the detected box with `--box-size` if needed. `ANGPIX` here must be the subtomogram pixel size (`OUTPUT_ANGPIX`), not the raw tilt-series pixel size (see memory `opus-et-angpix-ctf`).
+**Note:** The box size (176 in this example) is automatically detected by reading the first subtomogram's MRC header — this is the **subtomogram box** (`SUBTOMO_BOX_SIZE`), which OPUS-ET's `PoseTracker` uses to scale translations. It is unrelated to `TEMPLATERES` (the decoder output size, set separately below) even though both can coincidentally be powers of two — do not substitute one for the other. You can override the detected box with `--box-size` if needed. `ANGPIX` here must be the subtomogram pixel size (`OUTPUT_ANGPIX`), not the raw tilt-series pixel size.
 
 ### Training Command Template
 
@@ -97,7 +97,7 @@ TILT_RANGE=<tilt_range>            # Maximum tilt angle (degrees)
 TILT_STEP=<tilt_step>              # Tilt increment (degrees)
 ANGPIX=<OUTPUT_ANGPIX>              # Subtomogram pixel size (OUTPUT_ANGPIX = export STAR's
                                     # rlnDetectorPixelSize); drives the CTF. NOT the raw
-                                    # tilt-series ANGPIX (see memory opus-et-angpix-ctf)
+                                    # tilt-series ANGPIX
 
 # Multi-body deformation (optional)
 MASK_PARAMS=<path_to_mask_params>  # Path to mask_params.pkl for multi-body

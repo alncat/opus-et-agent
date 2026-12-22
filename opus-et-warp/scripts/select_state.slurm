@@ -12,7 +12,7 @@
 # =============================================================================
 # OPUS-ET State Selection  (Gate 3 output)
 # Split the training star into per-k-means-cluster stars and combine the human-
-# chosen clusters into a single selection star for downstream fixed-mode / M:
+# chosen clusters into a single selection star for direct reconstruction and M:
 #   1) dsdsh parse_pose <star> <D> <apix> <resdir> <epoch> <numk>  -> pre<k>.star
 #   2) chain dsdsh combine_star over the chosen pre<k>.star        -> <OUT_STAR>
 #
@@ -102,7 +102,7 @@ if [ ! -f "$PARTICLES_STAR" ]; then
 fi
 
 # OPUS-ET refines poses during training (estpose), saved as pose.<epoch>.pkl. Inject them into
-# the star so the selection carries the REFINED poses forward to fixed-mode + M (not the
+# the star so the selection carries the REFINED poses forward to reconstruction and M (not the
 # original template-matching poses). -D is the SUBTOMOGRAM box (CFG_D) and --Apix the
 # subtomogram angpix (CFG_APIX): the pkl's refined translations are fractions of the subtomo
 # box, scaled to pixels by -D (OPUS-ET's PoseTracker uses box = lattice D-1 = the subtomo box).
@@ -151,22 +151,28 @@ echo "== Step 2: chain dsdsh combine_star over: $SELECT_CLUSTERS =="
 arr=($SELECT_CLUSTERS)
 TMP="$RESDIR/_sel_tmp.star"
 TMP2="$RESDIR/_sel_tmp2.star"     # combine_star requires the output to end in .star
-cp "$KD/pre${arr[0]}.star" "$TMP"
+cp "$KD/pre${arr[0]}.star" "$TMP" || exit 1
 for k in ${arr[@]:1}; do
     dsdsh combine_star "$TMP" "$KD/pre${k}.star" "$TMP2" || { echo "ERROR: combine_star failed on cluster $k"; exit 1; }
-    mv "$TMP2" "$TMP"
+    mv "$TMP2" "$TMP" || exit 1
 done
-mv "$TMP" "$OUT_STAR"
+mv "$TMP" "$OUT_STAR" || exit 1
 
 echo ""
 echo "== DONE =="
-python - "$OUT_STAR" <<'PY'
-import starfile, sys, pandas as pd
+python - "$OUT_STAR" "$RESDIR" "$ANALYZE_EPOCH" <<'PY' || exit 1
+import hashlib, json, starfile, sys, pandas as pd
+from pathlib import Path
 d = starfile.read(sys.argv[1])
 df = d if isinstance(d, pd.DataFrame) else list(d.values())[-1]
+if not len(df):
+    raise SystemExit("Empty particle selection")
+star = Path(sys.argv[1])
+record = dict(run=str(Path(sys.argv[2]).resolve()), epoch=int(sys.argv[3]),
+              sha256=hashlib.sha256(star.read_bytes()).hexdigest())
+Path(str(star) + '.selection.json').write_text(json.dumps(record) + '\n')
 print(f"selected particles: {len(df)} -> {sys.argv[1]}")
 PY
 echo ""
-echo "Next: build a pose pickle for the selection, then fixed-mode + M:"
-echo "  dsd parse_pose_star $OUT_STAR -D $CFG_D --Apix $CFG_APIX -o ${OUT_STAR%.star}_pose.pkl"
+echo "Next: reconstruct_m_halfmaps.slurm with ANALYZE_EPOCH=$ANALYZE_EPOCH and M_SELECTION_STAR=$OUT_STAR"
 echo "End time: $(date)"

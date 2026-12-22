@@ -65,6 +65,16 @@ for f in "$HALF1" "$HALF2" "$MASK" "$PARTICLES_STAR"; do
     if [ ! -f "$f" ]; then echo "ERROR: missing input: $f"; exit 1; fi
 done
 
+if [[ -n "${M_RECON_DIR:-}" ]]; then
+    [[ "$HALF1" -ef "$M_RECON_DIR/half1.mrc" && "$HALF2" -ef "$M_RECON_DIR/half2.mrc" &&
+       "$MASK" -ef "$M_RECON_DIR/halfmap_mask.mrc" && "$PARTICLES_STAR" -ef "$M_RECON_DIR/poses.star" ]] ||
+       { echo "ERROR: M input paths differ from the verified Phase 8d inputs"; exit 1; }
+    # A truncated list can pass sha256sum -c while omitting a required input.
+    (cd "$M_RECON_DIR" && set -o pipefail &&
+        sha256sum half1.mrc half2.mrc poses.star halfmap_mask.mrc | cmp -s - inputs.sha256) ||
+        { echo "ERROR: Phase 8d checksums are incomplete or M inputs have changed"; exit 1; }
+fi
+
 if ! [[ "$ANGPIX_RESAMPLE" =~ ^[0-9]+\.?[0-9]*$ ]]; then
     echo "ERROR: ANGPIX_RESAMPLE must be a number (got: $ANGPIX_RESAMPLE)"
     exit 1
@@ -90,7 +100,7 @@ MTools create_species \
 --mask "$MASK" \
 --particles_relion "$PARTICLES_STAR" \
 --angpix_resample "$ANGPIX_RESAMPLE" \
---lowpass "$LOWPASS"
+--lowpass "$LOWPASS" || exit 1
 
 # Resolve the WARP-appended hash suffix
 SPECIES_DIR=$(find "${M_DIR}/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" 2>/dev/null | head -1)

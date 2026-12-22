@@ -70,6 +70,7 @@ DISCOVERY = [
      ["subtomogram", "ts_export_particles"]),
     ("opus-et-analysis", "k-means on the latent codes from epoch 39, volumes per cluster",
      ["k-means", "latent", "volume"]),
+    ("opus-et-analysis", "tune template matching", ["template matching", "tm_auto_tune.py"]),
     ("opus-et-analysis", "gold-standard FSC between the two half maps",
      ["FSC"]),
     ("opus-et-visualize", "place the refined map at every pose inside the tomogram in ChimeraX",
@@ -202,6 +203,7 @@ def test_antigravity_discovery_and_rules_wired():
     plugin_dir = ROOT / ".agents" / "plugins" / "opus-et"
     manifest = json.loads((plugin_dir / "plugin.json").read_text())
     assert manifest.get("name") == "opus-et"
+    assert manifest.get("description")
 
     plugin_rules = plugin_dir / "rules" / "AGENTS.md"
     assert plugin_rules.is_file()
@@ -224,11 +226,17 @@ def test_antigravity_discovery_and_rules_wired():
     assert (plugin_dir / "scripts" / "mcp_server.py").is_file()
 
 
-def test_visualize_skill_lists_all_scripts():
-    _, body = _frontmatter("opus-et-visualize")
-    scripts = sorted(p.name for p in (ROOT / "opus-et-visualize" / "scripts").glob("*.py"))
-    missing = [s for s in scripts if s not in body]
-    assert not missing, f"opus-et-visualize/SKILL.md does not list scripts: {missing}"
+@pytest.mark.parametrize("skill,document,pattern", [
+    ("opus-et-visualize", "SKILL.md", "*.py"),
+    ("opus-et-analysis", "SKILL.md", "*.py"),
+    ("opus-et-warp", "references/scripts.md", "*.slurm"),
+    ("opus-et-warp", "SKILL.md", "*.slurm"),
+])
+def test_script_discovery(skill, document, pattern):
+    directory = ROOT / skill
+    text = (directory / document).read_text()
+    missing = sorted(p.name for p in (directory / "scripts").glob(pattern) if p.name not in text)
+    assert not missing, f"{skill}/{document} does not list scripts: {missing}"
 
 
 def test_shared_rules_ship_with_copied_skills(tmp_path):

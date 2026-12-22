@@ -46,60 +46,51 @@ Use `with run_state.edit_state(work_dir) as state:` for updates shared across se
 (These are the allowed `status` values, in `PHASE_STATUSES`.)
 
 ## Per-phase loop (between checkpoints)
-Call `opus_next_action` with phase, species and, for grouped phases, script basename.
-Its recommendation never authorizes submission. Check `opus_get_run_state.stale_phases`
-before reuse. Preserve outputs and reopen affected gates using the submission's
-`skill_dir` and `species_conf`. Resolve `environment.scientific_python.unavailable`
-before using affected tools.
+Use [manifest.yml](../opus-et-warp/scripts/manifest.yml) for phase IDs, scripts and
+`required_gates`. A group lists its members. Execute each chosen script once, using its
+individual phase ID. Skip optional steps unless requested.
 
-For each phase from `opus-et-warp/scripts/manifest.yml` (skip phases marked
-`optional: true` unless the user opts in — e.g. Phase 8a's density-shaped training
-mask, since 8b auto-creates a default sphere):
-1. Run `validate.sh --phase N --assume-env` after preflight. This checks configuration,
-   derived values and per-tomostar completion. Omit `--assume-env` for standalone validation.
-2. If a gate precedes this phase and is unapproved → open checkpoint (see
-   [gate_protocols.md](./references/gate_protocols.md)), wait, record the decision.
-3. On the cluster, use `opus_train` for Phase 8b and `opus_analyze` for Gate 3 preparation.
-   For other jobs use `opus_submit_phase` with the phase, script and
-   species configuration. It checks the gate, validates inputs, submits and records the job ID.
-   Reuse the same request ID after an interruption. With a skills-only installation,
-   submit with `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/<script>"`
-   and record the job ID against the corresponding species and phase.
-4. Poll with `opus_poll_jobs`. When jobs leave the queue, verify outputs and inspect
-   failure logs. For multi-phase runs, offer the `opus-et-status` dashboard for jobs,
-   gates, logs and QC images (`python3 opus-et-status/scripts/status_server.py --host <alias> --work-dir $WORK_DIR`).
-5. Verify outputs via `validate.sh --json`. On failure, consult
-   [diagnose_catalog.md](./references/diagnose_catalog.md); auto-fix only known-and-safe cases, else escalate.
-6. Advance.
+1. With cluster MCP, call `opus_next_action` with phase and species. For groups, include
+   the script basename. Check `opus_get_run_state.stale_phases` and resolve
+   `environment.scientific_python.unavailable` for affected tools. Without MCP, follow
+   the state checks above and call `run_state.stale_phases(state)`. Preserve stale
+   outputs and reopen affected gates against the actual configs.
+2. Check prerequisites with `opus_validate_phase` or
+   `"$SKILL_DIR/validate.sh" --phase N --assume-env` after preflight. Pass the species
+   config for species phases. Before 3c, 3.5 and 5c use `before_submit=true` or
+   `--before-submit` to check inputs. Use normal validation afterwards.
+3. A recommendation never authorizes submission. Open any missing checkpoint, wait
+   for the scientist and record their decision. Stop on rejection or a failed check.
+4. On cluster MCP, check the proposed command with `opus_check_sbatch`. A denial
+   blocks submission. Use `opus_train` for 8b, `opus_analyze` for analysis and
+   `opus_submit_phase` for other jobs. Reuse the request ID on retry. With skills
+   only, follow [configuration.md](../opus-et-warp/references/configuration.md)
+   for `sbatch` exports. Record job IDs with `set_phase` inside `edit_state`.
+5. Poll with `opus_poll_jobs` or reconcile `squeue` as above. Offer the
+   `opus-et-status` dashboard for jobs, gates, logs and QC images. Inspect logs and
+   verify outputs with `validate.sh --json --phase N` before advancing. Apply only
+   documented safe fixes from [diagnose_catalog.md](./references/diagnose_catalog.md).
 
 ## Checkpoints
 Follow [gate protocols](./references/gate_protocols.md) for setup (0), alignment QC (1),
 `tm_params`, picks QC (2), state selection (3) and refinement sign-off (4).
 Track pending reviews in the dashboard. Gate 1 uses parallel slice previews per tomogram.
-Use `opus_tm_auto_tune` and `tm_auto_mask.py` before full matching.
-Gate 4 requires a half-map split, molecule mask and gold-standard FSC
-(`train_opuset_fixed.slurm`, `gen_mask_from_map.py`, `compute_fsc.py`).
+For TM pilots use `opus_tm_auto_tune` or `tm_auto_tune.py` with `tm_pilot.slurm`.
+Check the mask with `tm_auto_mask.py` before full matching.
+After state selection, pin the reviewed epoch and run one CPU reconstruction
+(`reconstruct_m_halfmaps.slurm`), followed by `prepare_m_halfmaps.slurm`.
+Gate 4 checks the split, molecular mask and diagnostic FSC. Shared training poses
+limit independence. Use the paired `poses.star` for M.
 After sign-off, run mandatory phase M through the manifest.
 
 ## Multiple species (same tomograms, different templates)
-Template matching onward is namespaced by `TM_LABEL`, so several species share one
-reconstruction set. To add a species (e.g. `fas` alongside `ribo`):
-- Copy `species.conf` → `species_<label>.conf`; set `TM_LABEL`, the template (a high-res
-  `INPUT_MRC`/`MAP_ANGPIX` to resample, or a ready `TM_BOX_SIZE`³ TM template copied
-  straight to `templates/<label>_tm.mrc`), `DIAMETER`, mask via `tm_auto_mask.py`,
-  `TEMPLATE_INVERT`, `NUM_CANDIDATES` (per abundance), and a species-specific `DATADIR`
-  (e.g. `subtomo_<label>`) for training. `DATADIR` does not redirect WARP export.
-- Pass it to every Phase-6+ script via `--export=ALL,SKILL_DIR="$SKILL_DIR",SPECIES_CONF="$SKILL_DIR/species_<label>.conf"`.
-- Outputs auto-namespace under the label: `template_matching/<label>/`, `opuset/<label>/z<ZDIM>/`.
-- Serialize exports sharing a WARP processing tree. When `DATADIR` points outside
-  `subtomo/` (e.g. `subtomo_<label>`), `warp_export_particles.slurm` automatically
-  moves `subtomo/` to `DATADIR` and rewrites `$EXPORT_STAR` paths via
-  `export_guard.sh` (`isolate_subtomo_export.py`), leaving `subtomo/` clean for the
-  next species. Existing particles still block export by default.
-- `.opus_run_state.json` namespaces species-scoped phases (`<species>:<phase>` for
-  Phases 6–8d and per-species M steps). Joint MCore submissions record one `M` phase with its participant list. State also namespaces species-scoped gates (`tm_params`, `picks_qc`, `state_selection`,
-  `refine`), while sharing `setup` and `alignment_qc` across species. Approvals
-  never leak across species; pass `species` to `run_state` / MCP checkpoint tools.
+Share reconstruction and the `setup` and `alignment_qc` gates. Give each species
+its own `species_<label>.conf`, `TM_LABEL` and `DATADIR` (e.g. `subtomo_fas`).
+Pass `SPECIES_CONF` to every Phase 6+ script and `species` to checkpoint tools.
+Serialize exports sharing a WARP tree. WARP writes to `subtomo/` first, then
+`warp_export_particles.slurm` moves it to `DATADIR` and rewrites STAR paths.
+Existing particles block export by default. Track phases as `<species>:<phase>`.
+Joint MCore uses one `M` entry and needs every participant's refinement approval.
 
 ## Visualization finale
 After a high-res map + poses exist, hand off to the `opus-et-visualize` skill.
@@ -112,18 +103,10 @@ Gate-2 picks (`tm_picks_overlay.py`) and Gate-1 slice previews (`slice_preview.p
 `opus-et-analysis/scripts/tm_eval_agreement.py`.
 
 ## Demo / replay recording
-To screen-record the conductor reaching a gate **without re-running the heavy SLURM jobs**,
-run in **replay mode** (`demo_replay: true` in `.opus_run_state.json`, or told "replay mode —
-recording"). In replay mode the conductor NEVER `sbatch`es: every upstream phase's outputs
-must already exist on disk, so it fast-forwards (the per-phase loop already skips a phase
-whose outputs are complete), reaches the next unapproved gate, runs only the fast QC on the
-existing outputs, and presents the checkpoint. If any output is missing, STOP — do not submit
-(a recording must never launch a multi-hour job). See `references/demo_recording.md` for the
-staging + record runbook. The supplied demo state is anchored at Gate 1; its later-gate takes run QC directly on explicitly named outputs rather than replaying a complete state history. All gates (1–4) are recordable now — Gate-4 assets are on disk
-in `demo/qc/finale/` and `demo/qc/gate4_resolution/`.
-
-## Reference: manifest-driven phases
-`opus-et-warp/scripts/manifest.yml` is the phase graph. Do not duplicate it here.
+In replay mode (`demo_replay: true` or an explicit replay request), never submit
+jobs. Verify existing outputs, stop if any are missing and run only fast QC for
+the next review. The supplied demo starts at Gate 1. See
+[demo_recording.md](./references/demo_recording.md) for later takes.
 
 ## Files in this skill
 ```

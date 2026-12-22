@@ -139,3 +139,37 @@ def test_alignment_qc_requires_current_inputs(tmp_path, change):
     checks = [c for c in data['checks'] if c['message'].startswith('Phase 3c alignment QC')]
     assert len(checks) == 1, data
     assert checks[0]['status'] == ('pass' if change is None else 'fail'), checks
+
+
+def test_validator_resolves_manifest_and_qc_dependencies(tmp_path):
+    conf, work = _minimal_pipeline_conf(tmp_path)
+    (work / "tomostar").mkdir()
+    (work / "tomostar/TS.tomostar").touch()
+    stack = work / "warp_tiltseries/tiltstack/TS"
+    stack.mkdir(parents=True)
+    for ext in ("xf", "st", "rawtlt"):
+        (stack / ("TS." + ext)).touch()
+
+    def failures(phase, *args):
+        proc = subprocess.run(
+            ["bash", str(WARP / "validate.sh"), "--json", "--assume-env", "--phase", phase, *args],
+            capture_output=True, text=True, env={**os.environ, "PIPELINE_CONF": str(conf)})
+        data = json.loads(proc.stdout)
+        assert proc.returncode == data["errors"]
+        return "\n".join(c["message"] for c in data["checks"] if c["status"] == "fail")
+
+    assert "Unknown phase" in failures("typo", "--config-only")
+    assert "Phase 3c alignment QC" not in failures("3c", "--before-submit")
+    assert "alignment QC not run" in failures("3c")
+    species = tmp_path / "species.conf"
+    species.write_text("TM_LABEL=ribo\nTM_BOX_SIZE=4\nDIAMETER=100\n")
+    for phase in ("tm_pilot", "6c", "6"):
+        assert "TM box (16Å) smaller" in failures(phase, "--species", str(species), "--config-only")
+    pilot = failures("tm_pilot", "--species", str(species))
+    assert "alignment QC not run" in pilot and "Phase 5c geometry QC" in pilot
+    assert "M_MASK_THRESHOLD" in failures("Md")
+    assert "M_MASK_THRESHOLD" not in failures("Ma")
+    (stack / "TS.rawtlt").unlink()
+    assert "TS.rawtlt" in failures("3c", "--before-submit")
+    (stack / "TS.xf").unlink()
+    assert "Phase 3c alignment QC" in failures("4")

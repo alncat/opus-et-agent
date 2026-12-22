@@ -361,6 +361,14 @@ def test_check_dimensions_allows_one_volume_voxel_rounding(tmp_path):
     ts.write_text(ts.read_text().replace('DimensionsY" Value="79','DimensionsY" Value="70'))
     with pytest.raises(ValueError,match='differ'):
         settings.check_dimensions(ts,fs,4.738,[f])
+    original = ts.read_bytes()
+    cmd = [sys.executable, str(SCRIPTS / 'warp_settings.py'), 'check-dimensions',
+           str(ts), str(fs), '4.738', str(f), '--inputs-only']
+    subprocess.run(cmd, check=True)
+    assert ts.read_bytes() == original
+    with mrcfile.open(f, mode='r+') as m:
+        m.voxel_size = 0
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
 
 
 @pytest.mark.parametrize('binning_factor,align', [(8, 5.0), (1, 1.1845)])

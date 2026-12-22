@@ -21,16 +21,20 @@ Fill `pipeline.conf` + `species.conf`, run `"$SKILL_DIR/validate.sh"`, then subm
 | 2: Tilt series | Import from MDOC → create settings | `warp_tiltseries_setup.slurm` |
 | 3: Alignment | Export stacks → AreTomo2 → negate angles | `warp_export_stacks.slurm`, `warp_aretomo_align_negate.slurm` |
 | 3c: Alignment QC | Apply AreTomo `.xf` to the stack → per-tilt residual vs angle neighbours; fails a tilt >30 Å off (required before Phase 4) | `warp_alignment_qc.slurm` |
-| 3.5: Update dims | Read binned dims from `_ali.mrc` → UNBINNED `TOMO_DIMS` → re-run `create_settings` | `warp_update_tomo_dims.slurm` |
+| 3.5: Update dims | Read MRC dimensions and voxel sizes, back up settings and update only raw XYZ dimensions | `warp_update_tomo_dims.slurm` |
 | 4: Import alignments | Import .xf/.tlt into WARP | `warp_import_alignments.slurm` |
 | 5: CTF + recon | Defocus handedness → CTF → reconstruct | `warp_ts_ctf.slurm`, `warp_ts_reconstruct.slurm` |
 | 5c: Geometry QC | Raw 0° tilt vs AreTomo vs WARP images in physical units (required before Phase 6) | `warp_geometry_qc.slurm` |
-| 6: Template matching | Generate TM-ready template → mask → jobs → run TM → extract → convert | `gen_template_from_mrc.slurm`, `gen_sphere_mask.slurm`, `gen_tm_jobs_aretomo.slurm`, `run_tm_sequential.slurm`, `extract_tm_candidates_parallel.slurm`, `convert_to_star.slurm`, `convert_pytom_to_warp.slurm` |
+| 6a–6b | Prepare TM template and mask | `gen_template_from_mrc.slurm`, `gen_sphere_mask.slurm` |
+| tm_pilot | Test one active series after alignment QC and before `tm_params` | `tm_pilot.slurm` |
+| 6c–6g | After `tm_params` approval, generate jobs, match, extract and convert | `gen_tm_jobs_aretomo.slurm`, `run_tm_sequential.slurm`, `extract_tm_candidates_parallel.slurm`, `convert_to_star.slurm`, `convert_pytom_to_warp.slurm` |
 | 7: Export | Export subtomograms for OPUS-ET | `warp_export_particles.slurm` |
 | 8a: Training mask | Generate sphere/density mask at `OUTPUT_ANGPIX` from subtomo sample | `gen_training_mask.slurm` |
 | 8b: Train (grad) | Train OPUS-ET heterogeneity model | `train_opuset.slurm` |
-| 8c: Train (fixed) | Fixed-mode averaging → half-maps for M refinement | `train_opuset_fixed.slurm` |
-| 8d: Prep half-maps | Link half-maps + create mask for M refinement | `prepare_m_halfmaps.slurm` |
+| analysis | Generate cluster maps for Gate 3 | `analyze_opuset.slurm` |
+| select_state | Combine approved clusters after Gate 3 | `select_state.slurm` |
+| 8c | Reconstruct both halves and consensus directly from epoch poses and Warp 3DCTFs on CPU | `reconstruct_m_halfmaps.slurm` |
+| 8d | Verify inputs and build the binary M mask and overlay | `prepare_m_halfmaps.slurm` |
 | Ma: M setup | create_population + create_source (one-time) | `warp_m_setup.slurm` |
 | Mb: M species | create_species with half-maps + mask + particles | `warp_m_create_species.slurm` |
 | Mc: M refine | MCore iterative refinement (re-submit each pass) | `warp_m_refine.slurm` |
@@ -39,8 +43,15 @@ Fill `pipeline.conf` + `species.conf`, run `"$SKILL_DIR/validate.sh"`, then subm
 
 ---
 
+For species creation, pin `ANALYZE_EPOCH` to the Gate 3 selection and follow
+[workflow §8.6](references/workflow.md#86-direct-reconstruction-for-m). Use the
+generated `poses.star` with both unsymmetrized maps. Review the frame, mask and
+diagnostic FSC before M. The two halves share model-derived poses.
+
+`train_opuset_fixed.slurm` is available only as standalone legacy averaging. Use Phase 8c for species creation.
+
 ## SLURM Scripts Reference
-One row per script: what it does, which phase, memory. Scripts source both confs themselves. Full text: `references/scripts.md`.
+One row per script: what it does, which phase, memory. Species phases also source the species configuration. Full text: `references/scripts.md`.
 
 ## Deployment Files
 
@@ -62,8 +73,8 @@ The run-directory layout each phase writes into (`warp_frameseries/`, `warp_tilt
 - **GLIBCXX error**: missing `LD_LIBRARY_PATH` — set `${CONDA_LIB}:${WARP_DIR}`
 - **OutOfMemory**: use 256 GB+, set `ulimit -v unlimited`, reduce `--perdevice` to 1
 - **Wrong tilt convention**: WARP writes angles from positive max down to negative min (e.g. +54, +51, …, -54); AreTomo expects negative max up to positive max (e.g. -54, -51, …, +54). Fix: `awk '{print -$1}'` negates each angle — order is preserved in the respective sign convention.
-- **WARP tomo_dimensions must be UNBINNED**: AreTomo output is binned — multiply by binning factor. Phase 2's initial `TOMO_DIMS` is only a guess; run Phase 3.5 (`warp_update_tomo_dims.slurm`) after AreTomo and before Phase 4 to rewrite settings with the true unbinned size. Skipping this silently corrupts coordinates in Phases 5–7.
-- **Verify after Phase 5 — AreTomo vs WARP reconstruction must agree**: tell the user to compare `headerPyTom warp_tiltseries/tiltstack/$TS/${TS}_ali.mrc` against `headerPyTom warp_tiltseries/reconstruction/${TS}_*Apx.mrc`. WARP names tomograms with a pixel-size suffix (e.g. `TS_026_7.84Apx.mrc`). Both are at `ALIGN_ANGPIX`, so `nx × ny × nz` must match exactly. A mismatch indicates Phase 3.5 was skipped, `--alignment_angpix` was wrong in Phase 4, or `TOMO_DIMS` X/Y was incorrect. See `references/phases.md` for the failure-mode breakdown.
+- **WARP dimensions use raw pixels.** Run Phase 3.5 after AreTomo and before Phase 4. It reads the voxel size from every `_ali.mrc` header. Additional volume binning can make the voxel size larger than `ALIGN_ANGPIX`.
+- **Verify geometry after reconstruction.** Compare physical extents (voxel counts × voxel sizes) and run Phase 5c. Inspect the raw tilt, AreTomo and WARP image comparisons before approving Gate 1. See [phases.md](./references/phases.md).
 - **--split must be absolute path** in OPUS-ET training, placed inside the output directory
 - **Tomostar loop only**: always iterate from `tomostar/*.tomostar`, not from MRC glob
 

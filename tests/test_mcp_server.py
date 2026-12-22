@@ -227,7 +227,7 @@ def test_visualization_and_fsc_tools(tmp_path):
     assert scene_cxc.is_file()
     assert "1 particles" in scene["stdout"]
 
-    # 3. Gold-standard FSC between two identical synthetic half-maps
+    # 3. Diagnostic FSC between two noisy synthetic half-maps
     rng = np.random.default_rng(0)
     vol = np.zeros((16, 16, 16), dtype=np.float32)
     vol[5:11, 5:11, 5:11] = 1.0
@@ -249,6 +249,8 @@ def test_visualization_and_fsc_tools(tmp_path):
     assert Path(fsc["tsv"]).is_file()
     assert Path(fsc["png"]).is_file()
     assert "FSC=0.143" in fsc["stdout"]
+    assert "diagnostic" in fsc["stdout"].lower()
+    assert "diagnostic" in srv.Session("cluster").tools["opus_compute_fsc"]["description"].lower()
 
 
 def test_unknown_tool_and_error_handling(tmp_path):
@@ -352,7 +354,8 @@ def test_release_bundle_runs_state_and_scientific_tools_over_stdio(tmp_path):
         "dataset_args": {"downfrac": 0.5, "particles": "p.star", "poses": "pose.pkl"},
     }))
     calls = [("opus_get_run_state", {"work_dir": str(tmp_path), "create_if_missing": True}),
-             ("opus_extract_config", {"config_path": str(config)})]
+             ("opus_extract_config", {"config_path": str(config)}),
+             ("opus_next_action", {"work_dir": str(tmp_path), "phase": "select_state", "species": "ribo"})]
     wire = json.dumps(_initialize("2025-06-18")) + "\n" + json.dumps(READY) + "\n"
     wire += "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
                                "params": {"name": name, "arguments": args}}) + "\n"
@@ -364,8 +367,9 @@ def test_release_bundle_runs_state_and_scientific_tools_over_stdio(tmp_path):
                           env={**os.environ, "PLUGIN_ROOT": str(plugin), "OPUS_ET_PYTHON": sys.executable},
                           text=True, capture_output=True, check=True)
     replies = [json.loads(line)["result"] for line in proc.stdout.splitlines()[1:]]
-    assert len(replies) == 2 and all(not reply["isError"] for reply in replies), replies
-    state, cfg = [json.loads(reply["content"][0]["text"]) for reply in replies]
+    assert len(replies) == 3 and all(not reply["isError"] for reply in replies), replies
+    state, cfg, plan = [json.loads(reply["content"][0]["text"]) for reply in replies]
+    assert plan["phase"] == "ribo:select_state"
     assert state["state_path"] == str(tmp_path / ".opus_run_state.json")
     assert cfg["original_Apix"] == 2 and cfg["effective_box_size"] == 64
 

@@ -106,7 +106,7 @@ flowchart TD
 
 ## Getting started
 
-OPUS-ET-AGENT provides five skills for Claude Code, Codex, and Antigravity. Describe your dataset to `opus-et-conductor` to run the pipeline and review the evidence at each scientific gate. The conductor coordinates `opus-et-warp`, `opus-et-analysis` and `opus-et-visualize`. Use `opus-et-status` to inspect progress.
+Install all five OPUS-ET skills together for Claude Code, Codex, or Antigravity. They share the conductor’s run state, rules and [phase manifest](opus-et-warp/scripts/manifest.yml). Describe your dataset to `opus-et-conductor` to run the pipeline and review the evidence at each scientific gate. The conductor coordinates `opus-et-warp`, `opus-et-analysis` and `opus-et-visualize`. Use `opus-et-status` to inspect progress.
 
 **Prerequisites**
 - An agent that runs the skills. Supported clients include Antigravity, [Claude Code](https://code.claude.com/docs), and [Codex](https://developers.openai.com/codex/).
@@ -195,7 +195,7 @@ Open a new Codex session and select `$opus-et-conductor`. To verify the connecti
 }
 ```
 
-Preflight, project state, checkpoint decisions and validation belong to the cluster connection. Scene generation belongs to the desktop connection. Both can run analysis on locally accessible data. The handshake and tool results report the execution hostname. Supply that name as `expected_host` when an operation must run on a particular host. The SSH alias can differ from the login node’s hostname.
+Preflight, project state, checkpoint decisions, validation and `opus_check_sbatch` belong to the cluster connection. Scene generation belongs to the desktop connection. Both can run analysis on locally accessible data. The handshake and tool results report the execution hostname. Supply that name as `expected_host` when an operation must run on a particular host. The SSH alias can differ from the login node’s hostname.
 
 For a checkpoint decision, the server asks the scientist through the MCP client's confirmation form. The record includes the supplied reviewer name, decision time and confirmation channel. Clients without form support can open the checkpoint. The scientist then runs `python3 /path/to/opus-et-conductor/scripts/run_state.py confirm "$WORK_DIR" <gate>` in an interactive terminal on the project host.
 
@@ -208,6 +208,22 @@ Use the same `skill_dir` and `species_conf` for checkpoint review and submission
 New MCP submissions record SHA-256 fingerprints of the pipeline configuration, applicable species configuration and SLURM script. `opus_get_run_state` reports changes or missing files in `stale_phases` separately from job status. Whole-file checks include comments. They do not track sourced files, raw volumes or every environment variable. A retry with changed inputs stops for reconciliation. An intentional rerun needs a fresh request ID after review. All new submissions and dry runs require validation.
 
 Preflight reports Python import failures under `environment.scientific_python` for the affected scientific tools. See the [offline decision benchmark](benchmarks/README.md) for replay and agent comparison instructions.
+
+### Preview a pilot or state selection
+
+Use the cluster’s `opus_submit_phase` after checking the proposed command with `opus_check_sbatch`. These examples validate and preview the job without submitting it. Replace the paths, species, tomogram and cluster indices with the reviewed values.
+
+After Gate 1, test one active tomogram before approving `tm_params`. Use `opus_tm_auto_tune` for a parameter sweep.
+
+```json
+{"work_dir":"/project/run","phase":"tm_pilot","script":"tm_pilot.slurm","species":"ribo","species_conf":"/project/species_ribo.conf","tomo":"TS_034","dry_run":true}
+```
+
+After Gate 3 approves the chosen clusters, combine their particles before Phase 8c.
+
+```json
+{"work_dir":"/project/run","phase":"select_state","script":"select_state.slurm","species":"ribo","species_conf":"/project/species_ribo.conf","extra_exports":{"SELECT_CLUSTERS":"8 9"},"dry_run":true}
+```
 
 ### Inspect geometry and picks through MCP
 

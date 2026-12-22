@@ -531,21 +531,8 @@ After training:
 dsdsh analyze $OUTPUT_DIR $((NUM_EPOCHS-1)) 10 20
 ```
 
-### Option B: Subtomogram averaging (encode-mode fixed)
-For homogeneous averaging — uses `--encode-mode fixed` to set z=0 for all particles.
-**SLURM:** `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/train_opuset_fixed.slurm"`. See `references/advanced.md`
-for full command and parameters.
+### Phase 8c and 8d for M species
 
-**Generating half maps for M refinement.** Split the Gate-3 selected STAR by
-`rlnRandomSubset` and run fixed-mode once per subset:
-
-```bash
-dsdsh convert_star <selected STAR> $OUTPUT_ANGPIX --subset-label 1
-dsdsh convert_star <selected STAR> $OUTPUT_ANGPIX --subset-label 2
-```
-
-Pass each resulting STAR explicitly as `STAR_FILE_OVERRIDE` with `FIXED_SUBSET_LABEL=1` or `2`, respectively. Run Phase 8d after both reconstructions finish, then Gate 4 to create/verify `M_MASK`.
-
-The two resulting volumes are the `half1.mrc` / `half2.mrc` inputs to
-`warp_m_create_species.slurm`. See `references/advanced.md` →
-"Prerequisites: half maps from OPUS-ET fixed mode".
+Follow [workflow §8.6](workflow.md#86-direct-reconstruction-for-m) after Gate 3.
+Run `reconstruct_m_halfmaps.slurm` once for the selection and reviewed epoch,
+then `prepare_m_halfmaps.slurm`. Complete Gate 4 before species import.

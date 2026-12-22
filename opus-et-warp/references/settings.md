@@ -36,7 +36,7 @@ Try to determine frame type automatically before asking (see Frame Type below).
    **Script-side MRC metadata readers:**
    - `warp_tiltseries_setup.slurm` reads unbinned frame X/Y with Python `mrcfile` after activating `WARP_ENV` (`m.header.nx`, `m.header.ny`). If `mrcfile` is missing and `AUTO_INSTALL_MRCFILE=1`, the script installs it into `WARP_ENV` with `python -m pip install mrcfile` and re-checks the import.
    - `warp_update_tomo_dims.slurm`, `gen_tm_jobs_aretomo.slurm`, and `gen_sphere_mask.slurm` run in `PYTOM_ENV` and read MRC dimensions with `headerPyTom`; do not import OPUS-ET/`cryodrgn` in these scripts.
-   - `gen_training_mask.slurm`, `train_opuset.slurm`, and `train_opuset_fixed.slurm` run in `OPUSET_ENV`; OPUS-ET training `ANGPIX` uses `OUTPUT_ANGPIX`, falling back to STAR `_rlnDetectorPixelSize`, and mask shape/radius is handled through `dsdsh create_mask` / OPUS-ET readers.
+   - `gen_training_mask.slurm`, `train_opuset.slurm` and `reconstruct_m_halfmaps.slurm` run in `OPUSET_ENV`; OPUS-ET training `ANGPIX` uses `OUTPUT_ANGPIX`, falling back to STAR `_rlnDetectorPixelSize`, and mask shape/radius is handled through `dsdsh create_mask` / OPUS-ET readers.
 4. **Gain reference** — required for most fractionated movies (EER, TIFF, raw MRC):
    - Path to gain MRC/DM4 (`--gain <file>`); ask user if present
    - Orientation flags (`--gain_flip_x`, `--gain_flip_y`, `--gain_transpose`) — ask only if the user already knows them; otherwise omit and let WARP's default apply
@@ -76,26 +76,9 @@ Try to determine frame type automatically before asking (see Frame Type below).
 20. **Number of GPUs** — for SLURM (`--nproc_per_node`)
 21. **Training decoder size** (`TEMPLATERES`) — OPUS-ET `--templateres`; the decoder output size should be ~ `SUBTOMO_BOX_SIZE × downfrac / 0.75` so the particle occupies ~75% of the decoder output. It may be larger or smaller than `SUBTOMO_BOX_SIZE`, depending on `downfrac`; equality is not required.
 22. **Training subtomogram directory** (`DATADIR`) — the subtomogram export directory (e.g. `$WORK_DIR/warp_tiltseries/subtomo`, or per-species like `subtomo_ribo`). The training scripts pass `--datadir $(dirname "$DATADIR")` to OPUS-ET because the STAR file's `_rlnImageName` entries already include the subdirectory prefix. For mask creation, `$DATADIR` is used directly to find a sample subtomogram.
-23. **Training mask** (`TRAINING_MASK_MRC`) — required by OPUS-ET training. Default: `$WORK_DIR/templates/${TM_LABEL}_training_mask.mrc`. For template-matching filtering, a broad centered sphere mask is acceptable: run `gen_training_mask.slurm` with `MODE="sphere"` (the default, soft edge 2 voxels; the dilate/erode morphology applies only in `MODE="density"`), which samples an exported subtomogram from `DATADIR` for shape/header (so the output mask matches `SUBTOMO_BOX_SIZE` at `OUTPUT_ANGPIX`). The default sphere diameter is 85% of the box (`MASK_RADIUS_FRACTION=0.85`). Use `MODE="density"` only when a clean consensus map should define a tighter molecular mask. If the mask is missing at training time and `AUTO_CREATE_TRAINING_MASK=1`, `train_opuset.slurm` and `train_opuset_fixed.slurm` can still create a fallback spherical mask from an exported subtomogram using `dsdsh create_mask --sphere-radius`.
-24. **Training geometry overrides** (`ANGPIX`, `TILT_RANGE`, `TILT_STEP`) — in `train_opuset.slurm` and `train_opuset_fixed.slurm`, training `ANGPIX` is `OUTPUT_ANGPIX`, the exported subtomogram pixel size; if unset, it falls back to `_rlnDetectorPixelSize` in the particle STAR. Never use raw acquisition `ANGPIX` or infer it from `warp_tiltseries.settings`. Tilt range/step are read from the first `.tlt` file under `TILTSTACK_DIR`, normally `warp_tiltseries/tiltstack`. Set them manually only when the auto-detected values are wrong or the dataset uses non-standard metadata.
-25. **Fixed-mode subset split** — Phase 8c needs two independent particle halves for half-map reconstruction. The input is a **selected** subset of particles (e.g., from OPUS-ET analysis picking a specific conformational state), not a blind split of the full matching STAR. Once the user has a selected STAR (`sel.star`), split it with:
-    ```bash
-    # signature: dsdsh convert_star <starfile> <angpix> [--subset-label N] [--remove-symexp] [--rescale-angpix T]
-    # angpix is POSITIONAL (the star's pixel size — OUTPUT_ANGPIX for an OPUS-ET sel.star);
-    # there is NO --angpix and NO -o flag. Output is auto-named <starbasename>_subsetN.star.
-    dsdsh convert_star sel.star <OUTPUT_ANGPIX> --subset-label 1   # → sel_subset1.star
-    dsdsh convert_star sel.star <OUTPUT_ANGPIX> --subset-label 2   # → sel_subset2.star
-    ```
-    Run 8c twice with `FIXED_SUBSET_LABEL=1` / `2` and explicit
-    `STAR_FILE_OVERRIDE=/absolute/path/sel_subset1.star` / `sel_subset2.star`;
-    the default STAR basename is `<TM_LABEL>_matching_subsetN.star`.
-    If the particles were symmetry-expanded (e.g. D3 FAS), de-expand **first** with
-    `dsdsh convert_star sel.star <OUTPUT_ANGPIX> --remove-symexp` (one row per `rlnImageName`),
-    or the two halves each carry symmetry copies of the same particle and the FSC is inflated.
-    You **can** then re-symmetry-expand each *already-disjoint* subset for fixed-mode training
-    (`relion_particle_symmetry_expand` on `sel_subset1.star` and `sel_subset2.star` **separately**,
-    never the pre-split star) → a symmetrized half-map while the two halves stay independent
-    (see [workflow.md](workflow.md) §8.6).
+23. **Training mask** (`TRAINING_MASK_MRC`) — required by OPUS-ET training. Default: `$WORK_DIR/templates/${TM_LABEL}_training_mask.mrc`. For template-matching filtering, a broad centered sphere mask is acceptable: run `gen_training_mask.slurm` with `MODE="sphere"` (the default, soft edge 2 voxels; the dilate/erode morphology applies only in `MODE="density"`), which samples an exported subtomogram from `DATADIR` for shape/header (so the output mask matches `SUBTOMO_BOX_SIZE` at `OUTPUT_ANGPIX`). The default sphere diameter is 85% of the box (`MASK_RADIUS_FRACTION=0.85`). Use `MODE="density"` only when a clean consensus map should define a tighter molecular mask. If the mask is missing at training time and `AUTO_CREATE_TRAINING_MASK=1`, `train_opuset.slurm` can still create a fallback spherical mask from an exported subtomogram using `dsdsh create_mask --sphere-radius`.
+24. **Training geometry overrides** (`ANGPIX`, `TILT_RANGE`, `TILT_STEP`) — in `train_opuset.slurm`, training `ANGPIX` is `OUTPUT_ANGPIX`, the exported subtomogram pixel size; if unset, it falls back to `_rlnDetectorPixelSize` in the particle STAR. Never use raw acquisition `ANGPIX` or infer it from `warp_tiltseries.settings`. Tilt range/step are read from the first `.tlt` file under `TILTSTACK_DIR`, normally `warp_tiltseries/tiltstack`. Set them manually only when the auto-detected values are wrong or the dataset uses non-standard metadata.
+25. **Direct half-maps** — pin `ANALYZE_EPOCH` and the Gate 3 selection. Set `M_SELECTION_STAR` for an existing combined STAR. Use one CPU job for both halves as described in [workflow §8.6](workflow.md#86-direct-reconstruction-for-m). Use a fresh `M_RECON_DIR` when changing the selection, epoch or frame.
 
 ### Environment Paths
 **These are required for ALL phases — collect them first before anything else.**
@@ -128,11 +111,11 @@ Try to determine frame type automatically before asking (see Frame Type below).
 33. **Output directory prefix** (`OUTPUT_DIR`) — e.g., `opuset/${TM_LABEL}/z${ZDIM}`
 
 ### M Refinement
-34. **Half-maps** (`M_HALF1`, `M_HALF2`) — after Phase 8d, these default to `opuset/<TM_LABEL>/half1.mrc` and `half2.mrc`. User can also provide externally generated half-maps if skipping Phase 8c/8d.
+34. **Half-maps** (`M_HALF1`, `M_HALF2`) — after Phase 8d, these default to `$M_RECON_DIR/half1.mrc` and `$M_RECON_DIR/half2.mrc`. User can also provide externally generated half-maps if skipping Phase 8c/8d.
 35. **Resample pixel size** (`ANGPIX_RESAMPLE`) — MCore working pixel size for species creation. Defaults to `$ANGPIX` (unbinned detector pixel size). Set to a coarser value for faster refinement with lower memory usage.
-36. **Half-map mask** (`M_MASK`) — defaults to `opuset/<TM_LABEL>/halfmap_mask.mrc` from Phase 8d. User can provide a custom mask.
-37. **Half-map mask threshold** (`M_HALFMAP_THRESHOLD`) — density threshold for creating the half-map mask in Phase 8d. Only positive density above this value is kept. User must provide this.
-38. **RELION particles STAR** (`M_PARTICLES_STAR`) — RELION-format particle STAR file for MTools create_species. User must provide this.
+36. **Binary M mask** (`M_MASK`) — Phase 8d writes `$M_RECON_DIR/halfmap_mask.mrc`.
+37. **Mask threshold** (`M_HALFMAP_THRESHOLD`) — optional absolute consensus contour. The default is mean plus one standard deviation.
+38. **RELION particles STAR** (`M_PARTICLES_STAR`) — use `$M_RECON_DIR/poses.star` generated with these half-maps.
 39. **M mask threshold** (`M_MASK_THRESHOLD`) — density threshold for MTools update_mask between MCore passes (optional, only needed if running Md).
 
 ---

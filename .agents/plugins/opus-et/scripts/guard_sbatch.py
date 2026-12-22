@@ -31,58 +31,6 @@ from typing import Any
 
 STATE_FILENAME = ".opus_run_state.json"
 
-GATE_LABELS = {
-    "setup": "Gate 0 - setup",
-    "alignment_qc": "Gate 1 - alignment QC",
-    "tm_params": "TM parameter selection",
-    "picks_qc": "Gate 2 - picks QC",
-    "state_selection": "Gate 3 - state selection",
-    "refine": "Gate 4 - resolution sign-off",
-}
-
-SHARED_GATES = frozenset({"setup", "alignment_qc"})
-
-# Prerequisite human gates per SLURM script (from opus-et-conductor/references/gate_protocols.md
-# and opus-et-warp/scripts/manifest.yml).
-SCRIPT_REQUIRED_GATES: dict[str, tuple[str, ...]] = {
-    # Phases 1-5c: require Gate 0 (setup)
-    "warp_frameseries_import.slurm": ("setup",),
-    "warp_tiltseries_setup.slurm": ("setup",),
-    "warp_export_stacks.slurm": ("setup",),
-    "warp_aretomo_align_negate.slurm": ("setup",),
-    "warp_alignment_qc.slurm": ("setup",),
-    "warp_update_tomo_dims.slurm": ("setup",),
-    "warp_import_alignments.slurm": ("setup",),
-    "warp_ts_ctf.slurm": ("setup",),
-    "warp_ts_reconstruct.slurm": ("setup",),
-    "warp_geometry_qc.slurm": ("setup",),
-    # Phases 6a-6b: template/mask prep after Gate 1 (alignment_qc)
-    "gen_template_from_mrc.slurm": ("alignment_qc",),
-    "gen_sphere_mask.slurm": ("alignment_qc",),
-    # Phases 6c-6g: TM jobs & extraction require Gate 1 + tm_params
-    "tm_pilot.slurm": ("alignment_qc",),
-    "gen_tm_jobs_aretomo.slurm": ("alignment_qc", "tm_params"),
-    "run_tm_sequential.slurm": ("alignment_qc", "tm_params"),
-    "extract_tm_candidates_parallel.slurm": ("alignment_qc", "tm_params"),
-    "convert_to_star.slurm": ("alignment_qc", "tm_params"),
-    "convert_pytom_to_warp.slurm": ("alignment_qc", "tm_params"),
-    # Phases 7 & 8a-8b: export & OPUS-ET training require Gate 2 (picks_qc)
-    "warp_export_particles.slurm": ("picks_qc",),
-    "gen_training_mask.slurm": ("picks_qc",),
-    "train_opuset.slurm": ("picks_qc",),
-    "analyze_opuset.slurm": ("picks_qc",),
-    # Phases 8c-8d: selected-state fixed-mode half-maps require Gate 3 (state_selection)
-    "select_state.slurm": ("state_selection",),
-    "train_opuset_fixed.slurm": ("state_selection",),
-    "prepare_m_halfmaps.slurm": ("state_selection",),
-    # Phase M: multi-particle refinement requires Gate 4 (refine)
-    "warp_m_setup.slurm": ("refine",),
-    "warp_m_create_species.slurm": ("refine",),
-    "warp_m_refine.slurm": ("refine",),
-    "warp_m_update_mask.slurm": ("refine",),
-    "warp_m_export.slurm": ("refine",),
-}
-
 LOCAL_ONLY_MARKERS = (
     "chimerax",
     "gen_artiax_scene",
@@ -359,15 +307,41 @@ def extract_sbatch_calls(cmd, cwd, env=None, *, is_remote=False):
     return [(t, d, r) for t, d, r, _, _ in _extract_sbatch_contexts(cmd, cwd, env, is_remote=is_remote)]
 
 
-def _load_state_module():
-    path = Path(__file__).resolve().parents[1] / "skills/opus-et-conductor/scripts/run_state.py"
-    spec = importlib.util.spec_from_file_location("_opus_guard_state", path)
+def _skill_module(skill, name):
+    path = Path(__file__).resolve().parents[1] / "skills" / skill / "scripts" / (name + ".py")
+    spec = importlib.util.spec_from_file_location("_opus_guard_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-_run_state = _load_state_module()
+_run_state = _skill_module("opus-et-conductor", "run_state")
+GATE_LABELS = dict(_run_state.GATES)
+SHARED_GATES = _run_state.SHARED_GATES
+MANIFEST_ERROR = None
+try:
+    manifest = _skill_module("opus-et-warp", "phase_manifest")
+    PHASES = manifest.load_manifest()
+    SCRIPT_REQUIRED_GATES = {
+        spec["scripts"][0]: tuple(spec["required_gates"])
+        for spec in PHASES.values() if "members" not in spec
+    }
+    unknown = {gate for gates in SCRIPT_REQUIRED_GATES.values() for gate in gates} - GATE_LABELS.keys()
+    if unknown:
+        raise ValueError(f"Unknown gates: {sorted(unknown)}")
+    disk = {path.name for path in manifest.MANIFEST.parent.glob("*.slurm")}
+    if disk != SCRIPT_REQUIRED_GATES.keys():
+        raise ValueError(f"Script list differs from manifest: {sorted(disk ^ SCRIPT_REQUIRED_GATES.keys())}")
+except (OSError, ValueError, ImportError) as exc:
+    MANIFEST_ERROR = f"Invalid phase manifest: {exc}"
+    SCRIPT_REQUIRED_GATES = {}
+    PHASES = {}
+
+
+def resolve_phase(phase, script=None):
+    if MANIFEST_ERROR:
+        raise ValueError(MANIFEST_ERROR)
+    return manifest.resolve(PHASES, phase, script)
 
 
 def gate_approved(state: dict[str, Any], gate: str, species: str | None = None) -> bool:
@@ -424,6 +398,8 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _evaluate_submission(tokens, project, remote, *, species=None, species_ambiguous=False):
+    if MANIFEST_ERROR:
+        return {"decision": "deny", "reason": MANIFEST_ERROR}
     bad = _is_local_viz_sbatch(tokens)
     if bad is not None:
         return {"decision": "deny", "reason": f"{bad}: run ChimeraX/ArtiaX locally."}

@@ -214,3 +214,81 @@ def test_agent_fixture_export_excludes_answer_key(tmp_path):
     assert _call_tool("opus_next_action", args)[1]["gate"] == "tm_params"
     with pytest.raises(FileExistsError):
         runner["export_cases"](cases, destination)
+
+
+def test_phase_manifest_parity():
+    guard = srv._mod("guard_sbatch")
+    scripts = srv._skill_path("opus-et-warp", "scripts")
+    phases = guard.PHASES
+    assert {s.name for s in scripts.glob("*.slurm")} == set(guard.SCRIPT_REQUIRED_GATES) == {
+        script for spec in phases.values() for script in spec["scripts"]}
+    assert {k for k, spec in phases.items() if not spec["requires_species"]} == srv._mod("run_state").SHARED_PHASES
+    for phase, spec in phases.items():
+        for script in spec["scripts"]:
+            assert srv._phase_script(phase, script) == script
+            if "members" not in spec:
+                assert guard.SCRIPT_REQUIRED_GATES[script] == tuple(spec["required_gates"])
+    assert phases["8"]["scripts"][-1] == "prepare_m_halfmaps.slurm"
+    assert srv._phase_script("Mc") == "warp_m_refine.slurm"
+    assert srv._phase_script("6c") == "gen_tm_jobs_aretomo.slurm"
+    assert srv._phase_script("6c", "tm_pilot.slurm") == "tm_pilot.slurm"
+
+
+@pytest.mark.parametrize("phase, gate, options", [
+    ("select_state", "state_selection", {"extra_exports": {"SELECT_CLUSTERS": "2 4"}}),
+    ("tm_pilot", "alignment_qc", {"tomo": "TS_01"}),
+])
+def test_named_phase_submission(project, tmp_path, monkeypatch, phase, gate, options):
+    args, calls = project
+    args["phase"] = phase
+    script = phase + ".slurm"
+    (tmp_path / "scripts" / script).touch()
+    assert srv._tool_next_action(args)["gate"] == gate
+    req = dict(args, skill_dir=str(tmp_path), script=script,
+               species_conf=str(tmp_path / "species_ribo.conf"), dry_run=True)
+    with pytest.raises(RuntimeError, match="blocked"):
+        srv._tool_submit_phase(dict(req, **options))
+    assert not _call_tool("opus_record_checkpoint", dict(work_dir=str(tmp_path), species="ribo",
+                          gate=gate, decision="approved"), reviewer="AB")[0]
+    assert srv._tool_next_action(args)["next_action"] == "validate"
+    bad = {"tomo": "../TS"} if phase == "tm_pilot" else {"extra_exports": {"SELECT_CLUSTERS": "2 2"}}
+    for extra in ({}, bad):
+        with pytest.raises(ValueError):
+            srv._tool_submit_phase(dict(req, **extra))
+    checked = []
+    monkeypatch.setattr(srv, "_tool_validate_phase", lambda a: checked.append(a["phase"]) or {"returncode": 0})
+    err, result = _call_tool("opus_submit_phase", dict(req, **options))
+    assert not err, result
+    assert checked == [phase] and result["phase"] == "ribo:" + phase
+    if phase == "tm_pilot":
+        assert result["argv"][-1] == "TS_01"
+    else:
+        assert "SELECT_CLUSTERS=2 4" in result["argv"][-2]
+    assert not calls
+
+
+def test_cluster_guard_role():
+    assert "opus_check_sbatch" in srv.Session("cluster").tools
+    assert "opus_check_sbatch" not in srv.Session("desktop").tools
+
+
+def test_direct_reconstruction_validates_exported_epoch(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANALYZE_EPOCH", raising=False)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/reconstruct_m_halfmaps.slurm").touch()
+    (tmp_path / "pipeline.conf").write_text(
+        f"WORK_DIR={tmp_path}\nMDOC_DIR={tmp_path}\nCTF_VOLTAGE=200\nOPUSET_ENV=test\n"
+        "CTF_DEFOCUS_MIN=1\nCTF_DEFOCUS_MAX=5\nTOMOSTAR_DIR=$WORK_DIR/tomostar\n")
+    (tmp_path / "species.conf").write_text(
+        "TM_LABEL=ribo\nOUTPUT_DIR=training\nOUTPUT_ANGPIX=3\n"
+        'ANALYZE_EPOCH="${ANALYZE_EPOCH:-}"\nM_RECON_DIR="$WORK_DIR/m_inputs"\n')
+    rs = srv._mod("run_state")
+    with rs.edit_state(tmp_path) as state:
+        rs.record_checkpoint(state, "state_selection", "approved", species="ribo")
+    req = dict(work_dir=str(tmp_path), phase="8c", script="reconstruct_m_halfmaps.slurm",
+               skill_dir=str(tmp_path), species="ribo", dry_run=True)
+    for overrides in ({}, {"ANALYZE_EPOCH": -1}):
+        with pytest.raises(RuntimeError, match="ANALYZE_EPOCH"):
+            srv._tool_submit_phase(dict(req, extra_exports=overrides))
+    result = srv._tool_submit_phase(dict(req, extra_exports={"ANALYZE_EPOCH": 0}))
+    assert result["phase"] == "ribo:8c" and result["validation"]["returncode"] == 0

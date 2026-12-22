@@ -18,6 +18,7 @@ Moved verbatim from SKILL.md so the skill body stays an overview; this is the re
 | `warp_geometry_qc.slurm` | Phase 5c: raw tilt vs AreTomo vs WARP image geometry (`geometry_qc.py`) | 32 GB |
 | `gen_sphere_mask.slurm` | Sphere mask for TM | 16 GB |
 | `gen_template_from_mrc.slurm` | Generate PyTom TM template from user MRC map | 32 GB |
+| `tm_pilot.slurm` | After alignment approval, run a single-series pilot or an optional sweep in fresh output directories before `tm_params` | 256 GB |
 | `gen_tm_jobs_aretomo.slurm` | Generate PyTOM job XMLs | 16 GB |
 | `run_tm_sequential.slurm` | Run TM jobs sequentially | 256 GB |
 | `extract_tm_candidates_parallel.slurm` | Extract particles (parallel) | 256 GB |
@@ -26,15 +27,17 @@ Moved verbatim from SKILL.md so the skill body stays an overview; this is the re
 | `warp_export_particles.slurm` | Export subtomograms | 128 GB |
 | `gen_training_mask.slurm` | Training mask | 16 GB |
 | `train_opuset.slurm` | Train OPUS-ET heterogeneity model (4 GPUs) | 256 GB |
-| `train_opuset_fixed.slurm` | Train OPUS-ET fixed-mode (encoder-free, homogeneous average; run twice on disjoint halves of the Gate-3 selected STAR to produce M half-maps) | 256 GB |
+| `reconstruct_m_halfmaps.slurm` | Direct CPU reconstruction of both halves, consensus and Warp STAR from the selected epoch | 32 GB |
 | `analyze_opuset.slurm` | Analyze latent states and reconstruct cluster maps | 128 GB |
 | `select_state.slurm` | Inject refined poses and select states | 32 GB |
-| `prepare_m_halfmaps.slurm` | Prepare half-maps and optionally a mask for M | 16 GB |
+| `prepare_m_halfmaps.slurm` | Verify maps and prepare a binary mask and QC overlay | 16 GB |
 | `warp_m_setup.slurm` | M refinement: create_population + create_source (one-shot) — `references/advanced.md` | 16 GB |
 | `warp_m_create_species.slurm` | M refinement: create_species (per species) | 64 GB |
 | `warp_m_update_mask.slurm` | M refinement: update_mask (between passes only — needs a completed refine first) | 32 GB |
 | `warp_m_refine.slurm` | M refinement: MCore pass (iterative — re-submit each iteration) | 256 GB |
 | `warp_m_export.slurm` | M refinement: re-export refined particles for one species at a time via ts_export_particles | 128 GB |
+
+`train_opuset_fixed.slurm` is available only as standalone legacy averaging. Use Phase 8c for species creation.
 
 For `warp_m_update_mask.slurm` and `warp_m_export.slurm`, `SPECIES_BASE` may be either the original species base name or the full hashed folder name. If `$M_DIR/species/<species>_*` matches multiple folders, use the full folder name, e.g. `SPECIES_BASE="ribosome_1199b7f2"`, so one species is selected unambiguously.
 
@@ -120,13 +123,10 @@ WORK_DIR/
         │   ├── config.pkl
         │   ├── analyze.<epoch>/kmeans<numk>/   # Gate-3 states: labels.pkl, center maps, umap.pkl
         │   └── sel_<TM_LABEL>.star             # Gate-3 selected state (select_state.slurm)
-        ├── fixed_subset<N>/     #   fixed-mode half-map reconstruction (N = 1, 2)
-        │   ├── weights.*.pkl
-        │   ├── config.pkl
-        │   └── tmp0.mrc         #   the half-map reconstruction
-        ├── half1.mrc            #   ← fixed_subset1/tmp0.mrc (prepare_m_halfmaps.slurm)
-        ├── half2.mrc            #   ← fixed_subset2/tmp0.mrc
-        └── halfmap_mask.mrc     #   molecule mask for M (optional)
+        └── m_inputs/             # M_RECON_DIR
+            ├── half1.mrc, half2.mrc, consensus.mrc
+            ├── poses.star, reconstruction.json
+            └── halfmap_mask.mrc, mask_overlay.png, inputs.sha256
 ```
 
 ---

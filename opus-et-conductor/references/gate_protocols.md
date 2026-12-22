@@ -65,6 +65,11 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
   density (raise it for fuller enclosure).
 - Plan a sweep with `opus_tm_auto_tune(work_dir, spec)`. Give the MCP tool an absolute
   JSON spec path; set `submit=true` to run it in a SLURM allocation after alignment approval.
+  With skills only, preview with `python "$ANALYSIS_DIR/scripts/tm_auto_tune.py" plan "$SPEC"`
+  where `ANALYSIS_DIR` points to opus-et-analysis and `SPEC` is the absolute JSON path.
+  After approval and validation, use
+  `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",SPECIES_CONF="$SPECIES_CONF",TM_TUNE_SPEC="$SPEC",OPUS_ET_PYTHON="$OPUS_ET_PYTHON" "$SKILL_DIR/scripts/tm_pilot.slurm"`.
+  Use the species file from the spec and an absolute scientific Python executable.
   Each trial regenerates its template from `INPUT_MRC`, using the production mask and a fresh pilot tree.
   Supply absolute paths. The first variant is the baseline. A null `lowpass_A` uses the PyTOM default. Example:
   ```json
@@ -83,7 +88,8 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
   reference has only ~400 picks across all 10 tomograms).
 - **Validate before the full run** (single-TS gate): run TM on ONE reference-rich tomogram,
   extract, and score recall vs the reference with `tm_eval_agreement.py`. After alignment QC approval,
-  submit `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/tm_pilot.slurm" TS_034`
+  use `opus_submit_phase` with phase `tm_pilot`, script `tm_pilot.slurm` and `tomo="TS_034"`, or
+  `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",SPECIES_CONF="$SPECIES_CONF" "$SKILL_DIR/scripts/tm_pilot.slurm" TS_034`
   with the chosen active tomostar basename. The job prints the path to `<series>_scored.star` in
   a fresh `$WORK_DIR/tm_pilots/` directory. Use it as `--candidate` and pass `--tomo <series>`
   when scoring a multi-tomogram reference. Each row carries its PyTOM score and the TM volume voxel size. Record the scientist’s `tm_params` decision before the full run. High recall
@@ -159,54 +165,36 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
   their crispness is not evidence of resolution.** The decoder can hallucinate learned
   high-frequency detail onto a sparse/low-SNR cluster, so an `eval_vol` map can look sharper
   than the underlying data supports. NEVER judge final resolution from how crisp an `eval_vol`
-  map looks; use it only to pick candidate clusters. The only trustworthy resolution number is
-  the independent gold-standard half-map FSC (Gate 4, fixed-mode subset1/2 → `compute_fsc.py`).
+  map looks; use it only to pick candidate clusters. Use the direct half-map FSC at Gate 4 as a consistency check.
+  Reserve gold-standard resolution claims for independently refined halves.
   Real case: FAS k16's `eval_vol` map looked crisp, but its half-map FSC was only ~31 Å
   (sparse selection: 180 particles/half) — confirm resolution at Gate 4 before trusting the
   Gate 3 map's appearance.
-- Decide: which k-means cluster(s) to push to high-res.
+- Record the scientist’s `state_selection` decision with the reviewed cluster indices
+  and next phase `select_state`. Proceed only on approval. With MCP use
+  `opus_submit_phase` with phase `select_state`, script `select_state.slurm` and
+  `extra_exports={"SELECT_CLUSTERS":"8 9"}` using the approved indices.
 - Build `sel.star`: `select_state.slurm` with `SELECT_CLUSTERS="..."` — injects the OPUS-ET-
   **refined** poses (`pose.<e>.pkl`, `-D SUBTOMO_BOX_SIZE --Apix OUTPUT_ANGPIX`), splits by
   cluster, and combines the chosen clusters → `sel_<label>.star`.
 - QC: `state_tomo_stats.py` (per-tomogram selected count/fraction — a high fraction flags a
   dense, cap-limited tomogram → candidate for the pick-more re-pick, §6.4 + §8.7).
-- Persist: `artifacts.selected_states`, `sel.star` path, and the `state_selection` decision
-  for next phase `8c`.
+- Save `artifacts.selected_states` and the selected STAR path before Phase `8c`.
 
-## Gate 4 — Half-map resolution + refine sign-off (after fixed-mode)
+## Gate 4 — Half-map QC and refinement sign-off
 
-Phase 8d (`prepare_m_halfmaps.slurm`) prepares `$WORK_DIR/opuset/$TM_LABEL/half1.mrc`,
-`half2.mrc` for M. Mask generation in 8d is optional; Gate 4 must create or verify `M_MASK` before M. Verify the configured input pair belongs to
-the intended disjoint selected-particle half-sets. In the QC commands below,
-`half1.mrc` and `half2.mrc` denote those verified files; use their full paths.
-- **Fixed-mode half-maps:** split `sel_<label>.star` into two gold-standard halves →
-  `warp_tiltseries/<label>_matching_subset{1,2}.star`. The split is a RANDOM ~50/50 partition
-  that preserves the star header: keep the header lines up to the first data row, random-permute
-  the data rows, split in half, and write each half back under the same header (single `data_`
-  block; `rlnRandomSubset` labelling optional since the two files are separate). Then
-  `train_opuset_fixed.slurm` with `FIXED_SUBSET_LABEL=1` and `=2` picks its half
-  (env-overridable — must NOT be pinned in species.conf, or both jobs collide on subset 1).
-  Each → `fixed_subset<N>/`; use `tmp0.mrc` as the complete half-map; DDP ranks hold duplicate maps.
-- **Caveat — a changed selection MUST regenerate the fixed-mode pose pkl / deep_split.** Re-running
-  fixed-mode for a NEW `sel_<label>.star` at the same TM_LABEL path would otherwise silently reuse
-  the previous selection's pose pkl (different particle count) → `PoseTracker.load` asserts a shape
-  mismatch and all torchrun ranks exit 1 with the traceback only in the `.err` HEAD. The script now
-  regenerates the pose pkl and drops `deep_split.pkl` whenever the star is newer than them.
-- **Derive a molecule mask from the reconstruction** — NOT a sphere (a sphere induces a
-  spurious high-frequency FSC rise): `gen_mask_from_map.py --half1 half1.mrc --half2 half2.mrc
-  -o "$M_MASK"` (threshold + largest connected component + soft cosine edge). This mask feeds
-  both the FSC and M refinement (`M_MASK`).
-- **Gold-standard FSC:** `compute_fsc.py --half1 half1.mrc --half2 half2.mrc
-  --apix <OUTPUT_ANGPIX> --mask "$M_MASK" -o fsc` → resolution at FSC=0.143 (report the FIRST
-  crossing) + the FSC curve. By default it also applies the **phase-randomization correction**
-  (RELION high-res noise substitution: randomize phases beyond the masked-FSC-0.8 shell,
-  re-mask, subtract the mask-only correlation) and reports the *corrected* 0.143 resolution —
-  the honest number once the residual mask artifact is removed (`--no-phase-randomize` for the
-  raw masked curve; `--rand-res <Å>` to set the cutoff). Exact high-freq behaviour is not
-  critical: only a low-resolution map goes into M, which refines from there.
-- Present the resolution + FSC curve + a consensus isosurface. Decide: accept, or iterate
+- After Gate 3, set `ANALYZE_EPOCH` to the reviewed epoch and `M_SELECTION_STAR` to the
+  approved selection. Run Phase 8c once with `reconstruct_m_halfmaps.slurm`. Check the
+  input hashes, half counts, frame and sampling in `M_RECON_DIR/reconstruction.json`.
+- Run Phase 8d (`prepare_m_halfmaps.slurm`). Inspect both maps and the current mask, using `mask_overlay.png` when available.
+  Confirm the binary mask follows the molecule. For membrane targets check for
+  connected background. Check the symmetry axes and center before imposing symmetry.
+- Follow opus-et-warp workflow §8.6 for a separate soft FSC mask and phase-randomization
+  correction. Report the first 0.143 crossing only within the supported frequency band.
+  The two particle halves share a model and selection. Label this FSC diagnostic.
+- Present the diagnostic FSC curve + a consensus isosurface. Decide: accept, or iterate
   (more particles via pick-more §8.7 if particle-limited, tighter selection, or proceed to M).
-- **M refinement** (`warp_m_*`, advanced.md) takes half1/half2 + mask + `sel.star` → refined
+- **M refinement** (`warp_m_*`, advanced.md) takes half1/half2 + mask + `M_PARTICLES_STAR` → refined
   tilt-series alignment + per-particle poses → higher-res map + `<species>_matching_refined.star`
   (input to the in-cell ArtiaX finale).
 - Persist: `artifacts.resolution_A`, the `M_MASK` path, half-map paths, and the `refine` decision

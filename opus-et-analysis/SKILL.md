@@ -1,6 +1,6 @@
 ---
 name: opus-et-analysis
-description: "Use when the user has OPUS-ET training output and wants to interpret it: PCA or k-means over the latent codes of an epoch, volumes for cluster centres or principal components, per-state STAR files, pose parsing, the original pixel size, a training command for a new run, or a molecule mask and gold-standard FSC between half maps after Gate 3 or 4. Also use for state-vs-template and per-tomogram state-consistency checks."
+description: "Use when the user has OPUS-ET training output and wants to interpret it: PCA or k-means over the latent codes of an epoch, volumes for cluster centres or principal components, per-state STAR files, pose parsing, the original pixel size, a training command for a new run, or a molecule mask and half-map FSC between half maps after Gate 3 or 4. Also use for template matching sweeps (tm_auto_tune.py), state-vs-template and per-tomogram consistency checks."
 ---
 
 # opus-et Analysis
@@ -16,6 +16,12 @@ Run `python ./scripts/generate_train_cmd.py --help` ([generate_train_cmd.py](./s
 ## Helper Scripts
 
 All helper scripts ship under `./scripts/` inside this skill directory (when invoking from a project working directory, pass the resolved skill path):
+
+### [tm_auto_tune.py](./scripts/tm_auto_tune.py)
+Preview a template matching sweep with `python ./scripts/tm_auto_tune.py plan /absolute/spec.json`
+or `opus_tm_auto_tune`. After alignment approval, WARP's `tm_pilot.slurm` runs the
+variants. Review scores and any held-out comparison before approving `tm_params`.
+See the [gate protocol](../opus-et-conductor/references/gate_protocols.md) for the JSON format.
 
 ### [generate_train_cmd.py](./scripts/generate_train_cmd.py)
 Generates training commands with automatic pose pkl generation.
@@ -66,15 +72,6 @@ Key parameters from `config.pkl`:
 - `D = config['lattice_args']['D'] - 1` (effective box size is lattice D minus 1)
 - `particles = config['dataset_args']['particles']` (original star file)
 
-**Important:** The `Apix` stored in `config.pkl` is the training-effective pixel size. For operations on the original star file (e.g., `dsd parse_pose_star`), multiply by `downfrac` to get the original data pixel size:
-```python
-import pickle
-config = pickle.load(open('config.pkl', 'rb'))
-apix = config['model_args']['Apix'] * config['dataset_args']['downfrac']
-```
-
-Use [extract_config.py](./scripts/extract_config.py) to extract these values.
-
 ## Multi-Body Training
 
 To enable multi-body deformation modeling, add `--masks <path_to_mask_params.pkl>` to the training command. The `mask_params.pkl` file contains rigid body definitions:
@@ -100,19 +97,10 @@ These three mechanisms operate independently:
 - **Deformation** (`--masks`): Rigid body motions between defined bodies
 
 ## Common Workflows
-Analyse an epoch (PCA + k-means), volumes for k-means centres and principal components, per-cluster STAR files -- the `dsdsh` commands with their positional arguments. Full text: [workflows.md](./references/workflows.md).
-
-## Complete Workflow Example
-A full Gate-3 pass end to end. Full text: [workflows.md](./references/workflows.md).
-
-## Directory Structure Convention
-`analyze.<epoch>/` layout: `kmeans<K>/`, `pc<i>/`, and where each command writes. Full text: [workflows.md](./references/workflows.md).
-
-## Complete Deformation Workflow Example
-The multi-body (`defanalyze`) equivalent of the Gate-3 pass. Full text: [workflows.md](./references/workflows.md).
-
-## Key Differences: analyze vs defanalyze Outputs
-What differs between the two output trees. Full text: [workflows.md](./references/workflows.md).
+See [workflows.md](./references/workflows.md) for
+- Gate 3 PCA, k-means, cluster maps and per-cluster STAR files
+- `analyze.<epoch>/` layout and output paths
+- Multi-body analysis with `defanalyze` and how its outputs differ from `analyze`
 
 ## Files in this skill
 ```
@@ -120,8 +108,9 @@ scripts/                     # all CLIs unless noted
   compare_to_template.py     # masked CC of each state map vs a reference/template (Gate-3 signal)
   state_consistency.py       # template-free N×N map-to-map consistency heatmap (Gate-3 signal)
   state_tomo_stats.py        # per-tomogram particle counts for the selected clusters (Gate-3)
-  compute_fsc.py             # gold-standard FSC + phase-randomization correction (Gate-4)
+  compute_fsc.py             # diagnostic FSC + phase-randomization correction (Gate 4)
   gen_mask_from_map.py       # molecule mask from a density map (Gate-4 half-map mask)
+  tm_auto_tune.py            # plan and score single-series TM sweeps before tm_params
   tm_eval_agreement.py       # numeric pick-agreement metric (Gate-2)
   generate_train_cmd.py      # build the OPUS-ET training command from config
   extract_config.py          # extract config parameters

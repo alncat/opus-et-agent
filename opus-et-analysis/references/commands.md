@@ -73,7 +73,7 @@ dsd parse_pose_star <starfile> -D <box_size> --Apix <apix> -o <output_pose.pkl>
 
 ### dsd parse_pose_star --poses  (Mode 3 — inject OPUS-ET-refined poses into a star)
 OPUS-ET refines poses during training (`estpose`), saved as `pose.<epoch>.pkl` in the result
-dir. Write those refined eulers + translations back into a star so downstream (fixed-mode, M)
+dir. Write those refined eulers + translations back into a star so downstream analysis
 uses the refined poses instead of the original template-matching poses:
 
 ```bash
@@ -133,8 +133,9 @@ set `SKILL_DIR` to the absolute WARP-skill directory and prepare its
 4. **Select clusters → sel.star (one job):** `sbatch --export=ALL,SKILL_DIR="$SKILL_DIR",SELECT_CLUSTERS="8 9 10 11"
    "$SKILL_DIR/scripts/select_state.slurm"` — runs `dsdsh parse_pose` then chains
    `dsdsh combine_star` over the chosen `pre<k>.star`.
-5. **Pose pickle for the selection (before M / fixed-mode):**
-   `dsd parse_pose_star sel.star -D <effective_box_size> --Apix <original_apix> -o sel_pose.pkl`
+5. **Reconstruct the selected particles for M.** Pin the approved `ANALYZE_EPOCH` and run
+   `reconstruct_m_halfmaps.slurm` once, followed by `prepare_m_halfmaps.slurm`.
+   Phase 8c uses the full training `pose.<epoch>.pkl` and matches the selected image IDs.
 
 ## Numerical QC helpers
 
@@ -143,7 +144,7 @@ requirements installed. Each helper's `--help` lists its current flags:
 
 | Helper | Purpose |
 |---|---|
-| `compute_fsc.py` | Gold-standard half-map FSC, with optional mask and phase-randomization correction |
+| `compute_fsc.py` | Half-map FSC (diagnostic for shared-model inputs), with optional mask and phase-randomization correction |
 | `gen_mask_from_map.py` | Molecular mask from half-maps, plus optional QC overlay |
 | `state_consistency.py` | Compare reconstructed state maps and occupancies |
 | `state_tomo_stats.py` | Per-tomogram state/selection statistics |

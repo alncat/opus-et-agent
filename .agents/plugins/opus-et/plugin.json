@@ -1,5 +1,12 @@
 {
   "name": "opus-et",
   "repository": "https://github.com/alncat/opus-et-agent",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "displayName": "OPUS-ET",
+  "description": "Plan and validate cryo-ET processing, monitor SLURM jobs and review scientific checkpoints from alignment through refinement.",
+  "suggestedPrompts": [
+    "Check my cryo-ET project and identify the next review gate.",
+    "Preview a template matching pilot on one tomogram.",
+    "Summarize the evidence for selecting OPUS-ET states."
+  ]
 }
