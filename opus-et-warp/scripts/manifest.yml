@@ -756,6 +756,7 @@ phases:
       - reconstruct_m_halfmaps.slurm
     pre_checks:
       - "Pin ANALYZE_EPOCH to the reviewed epoch in species.conf or the job export"
+      - "Set SYM and DIAMETER before fitting the M frame, or supply M_FRAME_JSON"
     required_vars:
       - WORK_DIR
       - TM_LABEL
@@ -767,6 +768,9 @@ phases:
       - ANALYZE_EPOCH
       - M_SELECTION_STAR
       - M_SPLIT_SEED
+      - M_AUTO_FRAME
+      - SYM
+      - DIAMETER
       - M_FRAME_JSON
       - M_FOURIER_RADIUS
     required_conda:
@@ -872,7 +876,7 @@ phases:
       - MTools
 
   Mb:
-    description: "Create species from selected half-maps"
+    description: "Create species and verify imported Phase 8c particles and volumes"
     requires_species: true
     required_gates:
       - refine
@@ -894,6 +898,12 @@ phases:
       - M_HALF2
       - M_MASK
       - M_PARTICLES_STAR
+    optional_vars:
+      - M_RECON_DIR
+      - SOURCE_NAME
+      - PROCESSING_DIR
+      - OPUSET_ENV
+      - M_VERIFY_ONLY
     required_tools:
       - MTools
 

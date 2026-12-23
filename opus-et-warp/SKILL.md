@@ -33,10 +33,10 @@ Fill `pipeline.conf` + `species.conf`, run `"$SKILL_DIR/validate.sh"`, then subm
 | 8b: Train (grad) | Train OPUS-ET heterogeneity model | `train_opuset.slurm` |
 | analysis | Generate cluster maps for Gate 3 | `analyze_opuset.slurm` |
 | select_state | Combine approved clusters after Gate 3 | `select_state.slurm` |
-| 8c | Reconstruct both halves and consensus directly from epoch poses and Warp 3DCTFs on CPU | `reconstruct_m_halfmaps.slurm` |
+| 8c | Reconstruct halves and consensus from epoch poses and Warp 3DCTFs on CPU, fit the configured symmetry and center maps and poses together | `reconstruct_m_halfmaps.slurm` |
 | 8d | Verify inputs and build the binary M mask and overlay | `prepare_m_halfmaps.slurm` |
 | Ma: M setup | create_population + create_source (one-time) | `warp_m_setup.slurm` |
-| Mb: M species | create_species with half-maps + mask + particles | `warp_m_create_species.slurm` |
+| Mb: M species | Create species and verify imported particles, half-sets, source hashes and volumes for direct bundles | `warp_m_create_species.slurm` |
 | Mc: M refine | MCore iterative refinement (re-submit each pass) | `warp_m_refine.slurm` |
 | Md: M mask | update_mask between MCore passes | `warp_m_update_mask.slurm` |
 | Me: M export | Re-export refined particles | `warp_m_export.slurm` |

@@ -47,6 +47,10 @@ if [ ! -f "$POPULATION_FILE" ]; then
     echo "ERROR: population not found: $POPULATION_FILE"
     exit 1
 fi
+if [[ -e "$POPULATION_FILE.import-pending" ]]; then
+    echo "ERROR: Unverified species import. Resolve $POPULATION_FILE.import-pending before MCore."
+    exit 1
+fi
 
 # -----------------------------------------------------------------------------
 # Build MCore command

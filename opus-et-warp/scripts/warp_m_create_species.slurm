@@ -38,7 +38,7 @@ TEMPORAL_SAMPLES=1
 # Environment
 # -----------------------------------------------------------------------------
 source ~/.bashrc
-conda activate "$WARP_ENV"
+conda activate "$WARP_ENV" || exit 1
 ulimit -v unlimited
 export LD_LIBRARY_PATH="${CONDA_LIB}:${WARP_DIR}:$LD_LIBRARY_PATH"
 export PATH="${WARP_DIR}:$PATH"
@@ -65,6 +65,16 @@ for f in "$HALF1" "$HALF2" "$MASK" "$PARTICLES_STAR"; do
     if [ ! -f "$f" ]; then echo "ERROR: missing input: $f"; exit 1; fi
 done
 
+verify_import() (
+    conda activate "${OPUSET_ENV:?Set OPUSET_ENV}" || exit 1
+    python "$SCRIPT_DIR/scripts/verify_m_import.py" "$1" --population "$POPULATION_FILE" \
+        --source "${PROCESSING_DIR:?Set PROCESSING_DIR}/${SOURCE_NAME:?Set SOURCE_NAME}.source" \
+        --bundle "$M_RECON_DIR" --name "$SPECIES_BASE" --sym "$SYM" \
+        --diameter "$DIAMETER" --apix "$ANGPIX_RESAMPLE"
+)
+if [[ "${M_VERIFY_ONLY:-0}" != 0 && "${M_VERIFY_ONLY:-0}" != 1 ]]; then
+    echo "ERROR: M_VERIFY_ONLY must be 0 or 1"; exit 1
+fi
 if [[ -n "${M_RECON_DIR:-}" ]]; then
     [[ "$HALF1" -ef "$M_RECON_DIR/half1.mrc" && "$HALF2" -ef "$M_RECON_DIR/half2.mrc" &&
        "$MASK" -ef "$M_RECON_DIR/halfmap_mask.mrc" && "$PARTICLES_STAR" -ef "$M_RECON_DIR/poses.star" ]] ||
@@ -73,6 +83,12 @@ if [[ -n "${M_RECON_DIR:-}" ]]; then
     (cd "$M_RECON_DIR" && set -o pipefail &&
         sha256sum half1.mrc half2.mrc poses.star halfmap_mask.mrc | cmp -s - inputs.sha256) ||
         { echo "ERROR: Phase 8d checksums are incomplete or M inputs have changed"; exit 1; }
+    if [[ "${M_VERIFY_ONLY:-0}" == 1 ]]; then
+        verify_import verify || exit 1
+        exit 0
+    fi
+elif [[ "${M_VERIFY_ONLY:-0}" == 1 || -e "$POPULATION_FILE.import-pending" ]]; then
+    echo "ERROR: Resolve the pending import with its Phase 8c bundle first."; exit 1
 fi
 
 if ! [[ "$ANGPIX_RESAMPLE" =~ ^[0-9]+\.?[0-9]*$ ]]; then
@@ -89,6 +105,9 @@ echo "  symmetry:  $SYM"
 echo "  lowpass:   $LOWPASS A"
 echo "  resample:  $ANGPIX_RESAMPLE A"
 
+if [[ -n "${M_RECON_DIR:-}" ]]; then
+    verify_import begin || exit 1
+fi
 MTools create_species \
 --population "$POPULATION_FILE" \
 --name "$SPECIES_BASE" \
@@ -102,12 +121,10 @@ MTools create_species \
 --angpix_resample "$ANGPIX_RESAMPLE" \
 --lowpass "$LOWPASS" || exit 1
 
-# Resolve the WARP-appended hash suffix
-SPECIES_DIR=$(find "${M_DIR}/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" 2>/dev/null | head -1)
-if [ -n "$SPECIES_DIR" ]; then
-    echo ""
-    echo "Species created at: $SPECIES_DIR"
-    echo "  full species name: $(basename "$SPECIES_DIR")"
+if [[ -n "${M_RECON_DIR:-}" ]]; then
+    verify_import verify || exit 1
+else
+    echo "External half-maps: verify the imported species manually before refinement."
 fi
 
 echo ""

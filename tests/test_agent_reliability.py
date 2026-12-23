@@ -280,7 +280,7 @@ def test_direct_reconstruction_validates_exported_epoch(tmp_path, monkeypatch):
         f"WORK_DIR={tmp_path}\nMDOC_DIR={tmp_path}\nCTF_VOLTAGE=200\nOPUSET_ENV=test\n"
         "CTF_DEFOCUS_MIN=1\nCTF_DEFOCUS_MAX=5\nTOMOSTAR_DIR=$WORK_DIR/tomostar\n")
     (tmp_path / "species.conf").write_text(
-        "TM_LABEL=ribo\nOUTPUT_DIR=training\nOUTPUT_ANGPIX=3\n"
+        "TM_LABEL=ribo\nOUTPUT_DIR=training\nOUTPUT_ANGPIX=3\nSYM=C1\nDIAMETER=300\n"
         'ANALYZE_EPOCH="${ANALYZE_EPOCH:-}"\nM_RECON_DIR="$WORK_DIR/m_inputs"\n')
     rs = srv._mod("run_state")
     with rs.edit_state(tmp_path) as state:

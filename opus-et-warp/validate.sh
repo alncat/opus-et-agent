@@ -257,6 +257,27 @@ if [ "$CONFIG_ONLY" != "1" ]; then
 if [[ "$PHASE" == 8c && ! "${ANALYZE_EPOCH:-}" =~ ^(0|[1-9][0-9]*)$ ]]; then
     fail "Phase 8c requires ANALYZE_EPOCH set to the reviewed nonnegative epoch"
 fi
+if [[ "$PHASE" == 8c && -z "${M_FRAME_JSON:-}" ]]; then
+    if [[ "${M_AUTO_FRAME:-1}" == 1 ]]; then
+        [[ "${SYM:-}" =~ ^([Cc][1-9][0-9]?|[Dd]([2-9]|[1-9][0-9]))$ ]] ||
+            fail "Set SYM to C1–C99 or D2–D99 for automatic frame fitting, or provide M_FRAME_JSON"
+        [[ "${DIAMETER:-}" =~ ^[0-9]+([.][0-9]+)?$ && "$DIAMETER" =~ [1-9] ]] ||
+            fail "Automatic frame fitting needs a positive DIAMETER in angstroms"
+    elif [[ "$M_AUTO_FRAME" != 0 ]]; then
+        fail "M_AUTO_FRAME must be 0 or 1"
+    fi
+fi
+if [[ "$PHASE" == Mb && -n "${M_RECON_DIR:-}" ]]; then
+    for var_name in PROCESSING_DIR SOURCE_NAME OPUSET_ENV; do
+        [[ -n "${!var_name:-}" ]] || fail "Set $var_name for Phase Mb import verification"
+    done
+fi
+if [[ "$PHASE" == Mc ]]; then
+    pending_dir="${M_DIR:-m}"
+    [[ "$pending_dir" == /* ]] || pending_dir="$WORK_DIR/$pending_dir"
+    [[ ! -e "$pending_dir/$POPULATION_NAME.population.import-pending" ]] ||
+        fail "Resolve the pending species import before joint M refinement"
+fi
 
 for conf_file in "$PIPELINE_CONF"; do
     if [ ! -f "$conf_file" ]; then

@@ -50,6 +50,11 @@ MTools create_source \
 ```
 
 ### 3. Create Species
+
+Use `warp_m_create_species.slurm` for Phase Mb. The wrapper checks the Phase 8d
+checksums and registered `PROCESSING_DIR/SOURCE_NAME.source` before calling
+MTools. The underlying command is shown below.
+
 ```bash
 MTools create_species \
     --population "$M_DIR"/<population>.population \
@@ -72,15 +77,25 @@ MTools create_species \
 | `--lowpass` | Lowpass filter in Å | `15` |
 | `--sym` | Symmetry group | `C1`, `C2`, `D2` |
 
-**Species naming convention:** WARP appends a hash suffix to the folder:
-```bash
-# Auto-find species folder:
-SPECIES_DIR=$(find "$M_DIR/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" | head -1)
-SPECIES_NAME=$(basename "$SPECIES_DIR")   # e.g., nucleosome_1199b7f2
-```
+For a direct 8c bundle, the wrapper resolves the new species through its
+population entry and GUID. It checks the species settings, particle count,
+tomogram names and hashes, row order and half assignments. Per-particle
+positions must agree with (coordinates − origins) × input pixel size within
+0.005 Å and rotations within 0.001°. It checks the padded dimensions, sampling
+and finite, nonconstant density in both maps and the mask. Review
+`import_verification.json` beside the new `.species` file. External pairs
+without `M_RECON_DIR` require manual checks.
 
-If the same base name has multiple hashed species folders, do not let a script
-pick one. Set `SPECIES_BASE` to the full hashed folder name instead:
+Import one species at a time. An interrupted or failed import leaves
+`<population>.population.import-pending` and blocks joint refinement.
+Inspect the job logs and population XML. If the species was created, fix the
+problem and rerun Mb with the same inputs and `M_VERIFY_ONLY=1` to check it
+without repeating import. If no species was registered, confirm that the job
+has stopped and the population is unchanged before archiving the pending file
+and retrying Mb.
+
+WARP appends a hash suffix to the folder. If multiple folders have the same
+base name, use the verified full folder name in subsequent mask and export jobs.
 
 ```bash
 SPECIES_BASE=nucleosome_1199b7f2

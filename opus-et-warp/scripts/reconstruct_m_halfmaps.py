@@ -129,11 +129,9 @@ def particle_inputs(args):
                 and np.isclose(np.linalg.det(R), 1) and t.shape == (3,) and np.isfinite(t).all(),
                 'Expected a proper rotation and a finite XYZ translation')
         frame_transform = R, t
-        exported = rotations @ R.T
-        eulers = Rotation.from_matrix(exported.transpose(0, 2, 1)).as_euler('ZYZ', degrees=True)
     out = rows[[*XYZ, TOMO]].reset_index(drop=True)
     out[EULER] = eulers
-    out[ORIGIN] = origins if frame_transform is None else origins + exported @ t
+    out[ORIGIN] = origins
     out['rlnMagnification'] = 10000.
     out['rlnDetectorPixelSize'] = args.apix
     out[SUBSET] = labels
@@ -176,7 +174,7 @@ def contribution(image, ctf_path, rotation, origin, n, apix, k):
     return num * phase, sample(ctf * ctf)
 
 
-def reconstruct(n, k, numerator, denominator, frame=None):
+def reconstruct(n, k, numerator, denominator):
     r = np.linalg.norm(k, axis=0)
     radius = r.max()
     # Integer shells reproduce the original (9, 22) and (12, 27) bands at
@@ -192,13 +190,16 @@ def reconstruct(n, k, numerator, denominator, frame=None):
     a = fft.fftshift(fft.irfftn(f))
     sigma = a.std()
     require(np.isfinite(sigma) and sigma > 0, 'Empty or nonfinite reconstruction')
-    result = (a / sigma).astype('f')
+    return (a / sigma).astype('f')
+
+
+def transform_map(result, frame):
     if frame is not None:
         # Apply one common fitted transform after inversion, as in the original
         # species exports. scipy samples old ZYX coordinates for each new voxel.
         R, t = frame
         inverse = R.T[::-1, ::-1]
-        center = np.full(3, n // 2)
+        center = np.full(3, len(result) // 2)
         result = ndimage.affine_transform(result, inverse,
                                            offset=center - inverse @ (center + t[::-1]), order=3)
         require(result.std() > 0, 'Frame moves the map outside the box')
@@ -239,14 +240,29 @@ def build(args):
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         dest = Path(tmp) / 'ready'
         dest.mkdir()
-        for i in range(2):
-            save(dest / f'half{i+1}.mrc', reconstruct(n, k, num[i], den[i], frame), args.apix)
-        save(dest / 'consensus.mrc', reconstruct(n, k, num.sum(0), den.sum(0), frame), args.apix)
+        halves = [reconstruct(n, k, num[i], den[i]) for i in range(2)]
+        consensus = reconstruct(n, k, num.sum(0), den.sum(0))
+        if args.auto_frame:
+            from m_frame import fit_frame
+            require(args.diameter is not None, 'Set --diameter in angstroms for --auto-frame')
+            report = fit_frame(consensus, halves, args.auto_frame, args.diameter / args.apix)
+            frame = np.array(report['rotation_xyz']), np.array(report['translation_xyz_pixels'])
+            (dest / 'frame.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+            print('Fitted frame:', report, flush=True)
+        if frame is not None:
+            # Keep each particle fixed in the tomogram when q_new = R q_old + t.
+            R, t = frame
+            exported = rotations @ R.T
+            star[EULER] = Rotation.from_matrix(exported.transpose(0, 2, 1)).as_euler('ZYZ', degrees=True)
+            star[ORIGIN] = origins + exported @ t
+        for name, data in zip(('half1', 'half2', 'consensus'), [*halves, consensus]):
+            save(dest / f'{name}.mrc', transform_map(data, frame), args.apix)
         starfile.write(star, dest / 'poses.star', float_format='%.9f')
         require(all(sha(Path(p)) == h for p, h in inputs.items()), 'Inputs changed during reconstruction')
         counts = np.bincount(labels)[1:].tolist()
         record = dict(epoch=args.epoch, box=n, apix=args.apix, seed=args.seed, radius=radius,
                       frame=str(args.frame.resolve()) if args.frame else None,
+                      auto_frame=args.auto_frame,
                       split='provided' if SUBSET in rows else 'seeded',
                       counts=counts, inputs=inputs, outputs={p.name: sha(p) for p in dest.iterdir()})
         (dest / 'reconstruction.json').write_text(json.dumps(record, indent=2) + '\n')
@@ -263,7 +279,10 @@ def main():
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--radius', type=int)
-    parser.add_argument('--frame', type=Path)
+    frames = parser.add_mutually_exclusive_group()
+    frames.add_argument('--frame', type=Path)
+    frames.add_argument('--auto-frame', metavar='SYM')
+    parser.add_argument('--diameter', type=float, help='Molecular diameter in angstroms')
     try:
         build(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -272,8 +291,10 @@ def main():
 
 def verify(directory):
     record = json.loads((directory / 'reconstruction.json').read_text())
-    require(set(record['outputs']) == {'half1.mrc', 'half2.mrc', 'consensus.mrc', 'poses.star'},
-            'Incomplete reconstruction record')
+    expected = {'half1.mrc', 'half2.mrc', 'consensus.mrc', 'poses.star'}
+    if record.get('auto_frame'):
+        expected.add('frame.json')
+    require(set(record['outputs']) == expected, 'Incomplete reconstruction record')
     for name, checksum in record['outputs'].items():
         require(sha(directory / name) == checksum, f'Changed reconstruction output: {name}')
     for name, checksum in record['inputs'].items():

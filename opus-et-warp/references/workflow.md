@@ -506,13 +506,32 @@ cutoff is round(0.30 × box) shells. Set `M_FOURIER_RADIUS` to override, e.g. 30
 the 84-voxel HSP map or 38 for the 128-voxel respirasome map. Each output has unit
 standard deviation. The consensus pools both sums before division.
 
-The default frame is unchanged. For a fitted center and axes, export `M_FRAME_JSON`
-with a proper 3×3 `R` and length-three `t` in XYZ pixels relative to the box center
-(`q_new = R q_old + t`). The aliases `rotation_xyz` and `translation_xyz_pixels`
-also work. The script applies the same transform to all three reconstructed maps and updates the exported poses and origins. Check
-the axis in the unsymmetrized maps. For D7 align the sevenfold axis to Z and a
-perpendicular twofold axis to X. For C1 and D7 comparisons reuse the same bundle
-in separate populations to avoid double counting in joint refinement.
+Set `SYM` and `DIAMETER` before 8c. The wrapper defaults to `M_AUTO_FRAME=1`.
+It fits the requested symmetry on the consensus and checks support in each
+half. It applies one rigid transform to all three maps, poses and origins.
+The maps remain unsymmetrized. Review `frame.json` and the maps at Gate 4.
+
+| Requested symmetry | Frame used for M |
+|---|---|
+| C1 | Center the smoothed positive density in XYZ and preserve orientation |
+| Cn, n ≥ 2 | Align the fitted axis to Z and center it laterally. Translation along the axis remains unchanged |
+| Dn, n ≥ 2 | Also fit a perpendicular twofold axis, align it to X and center the intersection in XYZ |
+
+The search uses the molecular diameter in Å and a deterministic sample of
+voxels. The guard thresholds are heuristics. For Cn and Dn each fitted
+generator needs consensus correlation ≥0.35 and half-map correlations ≥0.20.
+The primary fit must beat the mean of tilted alternatives by 0.04 and a Dn
+twofold fit must beat the intermediate azimuth by 0.04. C1 requires correlated
+halves and consistent density centers. A shift over half the search radius
+stops the run. Inspect weak density, neighboring particles, polarity and the
+chosen symmetry before retrying. These checks cannot establish the point group.
+
+Set `M_AUTO_FRAME=0` to keep the training frame. A supplied `M_FRAME_JSON`
+always takes precedence. Provide a proper 3×3 `R` and length-three `t` in XYZ
+pixels relative to the box center (`q_new = R q_old + t`). The aliases
+`rotation_xyz` and `translation_xyz_pixels` also work. Use a new
+`M_RECON_DIR` when changing a fit. For a matched C1 control of D7 reuse the
+verified D7 bundle in a separate population with `SYM=C1`.
 
 Phase 8d checks hashes and runs the analysis skill's `gen_mask_from_map.py` on the
 consensus. Set `M_MASK_TOOL` if installed separately. It requires Matplotlib and saves a binary mask and

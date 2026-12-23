@@ -186,6 +186,8 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
 - After Gate 3, set `ANALYZE_EPOCH` to the reviewed epoch and `M_SELECTION_STAR` to the
   approved selection. Run Phase 8c once with `reconstruct_m_halfmaps.slurm`. Check the
   input hashes, half counts, frame and sampling in `M_RECON_DIR/reconstruction.json`.
+  Set `SYM` and `DIAMETER` before 8c. For automatic fits review `frame.json`
+  alongside the unsymmetrized density. Cn preserves position along its axis.
 - Run Phase 8d (`prepare_m_halfmaps.slurm`). Inspect both maps and the current mask, using `mask_overlay.png` when available.
   Confirm the binary mask follows the molecule. For membrane targets check for
   connected background. Check the symmetry axes and center before imposing symmetry.
@@ -197,6 +199,8 @@ The *before-Phase-6* decision of which matching parameters to run — distinct f
 - **M refinement** (`warp_m_*`, advanced.md) takes half1/half2 + mask + `M_PARTICLES_STAR` → refined
   tilt-series alignment + per-particle poses → higher-res map + `<species>_matching_refined.star`
   (input to the in-cell ArtiaX finale).
+  For each direct import check `import_verification.json` beside the registered
+  species before joint Mc. Resolve any pending import per advanced.md §3.
 - Persist: `artifacts.resolution_A`, the `M_MASK` path, half-map paths, and the `refine` decision
   for next phase `M`.
 
