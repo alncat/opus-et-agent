@@ -46,6 +46,7 @@ export WARP_FORCE_MRC_FLOAT32=1
 
 cd "$WORK_DIR" || exit 1
 
+source "$SCRIPT_DIR/scripts/m_guard.sh" || exit 1
 POPULATION_FILE="${M_DIR}/${POPULATION_NAME}.population"
 if [ ! -f "$POPULATION_FILE" ]; then
     echo "ERROR: population not found: $POPULATION_FILE"

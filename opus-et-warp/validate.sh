@@ -23,11 +23,18 @@ BEFORE_SUBMIT=0
 
 # --- parse args ---
 JSON_MODE=0
+export_keys=()
+export_values=()
 ASSUME_ENV=0            # --assume-env: skip env/tool existence checks (preflight owns them)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --phase) PHASE="$2"; shift 2 ;;
         --before-submit) BEFORE_SUBMIT=1; shift ;;
+        --expect-export)
+            [[ "$2" =~ ^[A-Z_][A-Z_0-9]*$ ]] || exit 2
+            export_keys+=("$2")
+            export_values+=("${!2-}")
+            shift 2 ;;
         --species) SPECIES_CONF="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --config-only) CONFIG_ONLY=1; DRY_RUN=1; ASSUME_ENV=1; shift ;;
@@ -138,6 +145,7 @@ while IFS='=' read -r key value; do
         requires_species) phase_species="$value" ;;
         required_vars) phase_vars="$value" ;;
         required_tools) phase_tools="$value" ;;
+        required_conda) phase_conda="$value" ;;
         checks) phase_checks="$value" ;;
         exclusions) phase_exclusions="$value" ;;
     esac
@@ -214,12 +222,17 @@ else
     fi
 fi
 
+validated_species=""
 if need_species; then
     if [ ! -f "$SPECIES_CONF" ]; then
         fail "Species config not found: $SPECIES_CONF (copy species.example.conf -> species_<label>.conf and pass --species)"
     else
         pass "$(basename "$SPECIES_CONF") found"
-        source "$SPECIES_CONF"
+        if source "$SPECIES_CONF"; then
+            validated_species="${TM_LABEL:-}"
+        else
+            fail "Could not load species config: $SPECIES_CONF"
+        fi
     fi
 else
     pass "Species config (skipped — Phase ${PHASE:-all})"
@@ -227,6 +240,12 @@ fi
 
 # =============================================================================
 # Check the inputs the selected phase will actually consume.
+for i in "${!export_keys[@]}"; do
+    key="${export_keys[$i]}"
+    [[ "${!key-}" == "${export_values[$i]}" ]] ||
+        fail "$key export conflicts with the loaded configuration. Edit the configuration or omit this export."
+done
+
 check_exclusions() {
     local kind="$1" dir="$2" details
     [ -n "$dir" ] || return 0
@@ -267,16 +286,25 @@ if [[ "$PHASE" == 8c && -z "${M_FRAME_JSON:-}" ]]; then
         fail "M_AUTO_FRAME must be 0 or 1"
     fi
 fi
-if [[ "$PHASE" == Mb && -n "${M_RECON_DIR:-}" ]]; then
-    for var_name in PROCESSING_DIR SOURCE_NAME OPUSET_ENV; do
-        [[ -n "${!var_name:-}" ]] || fail "Set $var_name for Phase Mb import verification"
-    done
+if [[ "$PHASE" == Mb ]]; then
+    [[ "${M_VERIFY_ONLY:-0}" =~ ^[01]$ ]] || fail "M_VERIFY_ONLY must be 0 or 1"
+    if [[ -n "${M_RECON_DIR:-}" ]]; then
+        for var_name in PROCESSING_DIR SOURCE_NAME OPUSET_ENV; do
+            [[ -n "${!var_name:-}" ]] || fail "Set $var_name for Phase Mb import verification"
+        done
+    elif [[ "${M_VERIFY_ONLY:-0}" == 1 ]]; then
+        fail "M_VERIFY_ONLY requires M_RECON_DIR from the pending import"
+    fi
 fi
-if [[ "$PHASE" == Mc ]]; then
+if [[ "$PHASE" == Mc || "$PHASE" == Mb ]]; then
     pending_dir="${M_DIR:-m}"
     [[ "$pending_dir" == /* ]] || pending_dir="$WORK_DIR/$pending_dir"
-    [[ ! -e "$pending_dir/$POPULATION_NAME.population.import-pending" ]] ||
-        fail "Resolve the pending species import before joint M refinement"
+    pending_file="$pending_dir/$POPULATION_NAME.population.import-pending"
+    if [[ "$PHASE" == Mb && "${M_VERIFY_ONLY:-0}" == 1 ]]; then
+        [[ -f "$pending_file" ]] || fail "M_VERIFY_ONLY requires a pending import at $pending_file"
+    elif [[ -e "$pending_file" ]]; then
+        fail "Unverified species import. Resolve $pending_file before continuing."
+    fi
 fi
 
 for conf_file in "$PIPELINE_CONF"; do
@@ -310,6 +338,27 @@ while IFS= read -r var_name; do
         fail "Required variable $var_name is empty for Phase ${PHASE:-all}"
     fi
 done < <(printf '%s\n' $phase_vars)
+
+# Match the activation in each selected script. Skip existence probes only
+# when preflight has verified the environment or this is a dry run.
+QC_ENV="${QC_ENV:-$OPUSET_ENV}"
+for var_name in $phase_conda; do
+    [[ "$PHASE" == Mb && "$var_name" == OPUSET_ENV && -z "${M_RECON_DIR:-}" ]] && continue
+    env_name="${!var_name:-}"
+    if [[ -z "$env_name" ]]; then
+        [[ " $phase_vars " == *" $var_name "* ]] || fail "Set $var_name for Phase ${PHASE:-all}"
+    elif [[ "$DRY_RUN" != 1 && "$ASSUME_ENV" != 1 ]]; then
+        env_flag=-n
+        [[ "$env_name" == /* ]] && env_flag=-p
+        if ! command -v conda >/dev/null 2>&1; then
+            fail "Conda unavailable to check $var_name=$env_name"
+        elif conda run "$env_flag" "$env_name" /bin/true >/dev/null 2>&1; then
+            pass "Conda environment available: $var_name=$env_name"
+        else
+            fail "Cannot run Conda environment $var_name=$env_name"
+        fi
+    fi
+done
 
 for s in $phase_scripts; do
     script="$SCRIPTS/$s"
@@ -985,24 +1034,34 @@ if [ "$DRY_RUN" = "1" ] && [ "$CONFIG_ONLY" != "1" ]; then
             echo "  prepare_m_halfmaps.slurm (8d): verify maps + create mask → ready for M refinement"
             ;;
         Ma)
-            echo "  WarpTools create_population --name $POPULATION_NAME"
-            echo "  WarpTools create_source --population $POPULATION_NAME --name $SOURCE_NAME --angpix $ANGPIX_RESAMPLE"
+            echo "  MTools create_population --directory ${M_DIR:-m} --name $POPULATION_NAME (if absent)"
+            echo "  MTools create_source --population ${M_DIR:-m}/$POPULATION_NAME.population --name $SOURCE_NAME --processing_settings $TILTSERIES_SETTINGS"
             ;;
         Mb)
-            echo "  MTools create_species --population ${M_DIR:-m}/$POPULATION_NAME.population"
-            echo "    --name $SPECIES_BASE --diameter $DIAMETER --sym $SYM --lowpass $LOWPASS"
-            echo "    --half1 $M_HALF1 --half2 $M_HALF2 --mask $M_MASK"
-            echo "    --particles_relion $M_PARTICLES_STAR"
+            if [[ "${M_VERIFY_ONLY:-0}" != 1 ]]; then
+                echo "  MTools create_species --population ${M_DIR:-m}/$POPULATION_NAME.population"
+                echo "    --name $SPECIES_BASE --diameter $DIAMETER --sym $SYM --lowpass $LOWPASS"
+                echo "    --half1 $M_HALF1 --half2 $M_HALF2 --mask $M_MASK"
+                echo "    --particles_relion $M_PARTICLES_STAR --angpix_resample $ANGPIX_RESAMPLE --temporal_samples 1"
+            fi
+            if [[ -n "$M_RECON_DIR" ]]; then
+                echo "  verify_m_import.py verify --bundle $M_RECON_DIR --name $SPECIES_BASE ..."
+            fi
             ;;
-        Mc) echo "  MTools refine --population ${M_DIR:-m}/$POPULATION_NAME.population --source $SOURCE_NAME  (iterative, re-submit each pass)" ;;
-        Md) echo "  MTools update_mask --population ${M_DIR:-m}/$POPULATION_NAME.population --species $SPECIES_BASE --threshold $M_MASK_THRESHOLD" ;;
-        Me) echo "  WarpTools ts_export_particles --output_angpix $OUTPUT_ANGPIX --box $SUBTOMO_BOX_SIZE --diameter $DIAMETER" ;;
+        Mc)
+            echo "  MCore --population ${M_DIR:-m}/$POPULATION_NAME.population --perdevice_refine 1 ${REFINE_IMAGEWARP:+--refine_imagewarp $REFINE_IMAGEWARP }--refine_particles --ctf_defocus"
+            ;;
+        Md) echo "  MTools update_mask --population ${M_DIR:-m}/$POPULATION_NAME.population --species <resolved.species> --map <filtered_map> --threshold $M_MASK_THRESHOLD --dilate 2" ;;
+        Me)
+            echo "  dsdsh convert_warp <particles.star> $COORDS_ANGPIX"
+            echo "  WarpTools ts_export_particles --settings $TILTSERIES_SETTINGS --output_angpix $OUTPUT_ANGPIX --box $SUBTOMO_BOX_SIZE --diameter $DIAMETER --coords_angpix $COORDS_ANGPIX ..."
+            ;;
         M)
-            echo "  Ma: WarpTools create_population + create_source (one-time setup)"
+            echo "  Ma: MTools create_population + create_source (one-time setup)"
             echo "  Mb: MTools create_species (per species)"
-            echo "  Mc: MTools refine (iterative)"
+            echo "  Mc: MCore (iterative)"
             echo "  Md: MTools update_mask (between passes)"
-            echo "  Me: WarpTools ts_export_particles (re-export)"
+            echo "  Me: dsdsh convert_warp + WarpTools ts_export_particles (re-export)"
             ;;
     esac
     echo ""
@@ -1041,7 +1100,7 @@ else
 fi
 
 if [ "$JSON_MODE" = "1" ]; then
-    PHASE="$PHASE" ERRORS="$ERRORS" WARNINGS="$WARNINGS" \
+    PHASE="$PHASE" VALIDATED_SPECIES="$validated_species" ERRORS="$ERRORS" WARNINGS="$WARNINGS" \
     python3 - "$JSON_TSV" >&3 <<'PY'
 import json, os, sys
 rows = []
@@ -1059,6 +1118,7 @@ with open(sys.argv[1], encoding="utf-8") as fh:
         rows.append(item)
 print(json.dumps({
     "phase": os.environ.get("PHASE") or "all",
+    "species": os.environ.get("VALIDATED_SPECIES") or None,
     "errors": int(os.environ.get("ERRORS", "0")),
     "warnings": int(os.environ.get("WARNINGS", "0")),
     "checks": rows,

@@ -32,7 +32,7 @@ Moved verbatim from SKILL.md so the skill body stays an overview; this is the re
 | `select_state.slurm` | Inject refined poses and select states | 32 GB |
 | `prepare_m_halfmaps.slurm` | Verify maps and prepare a binary mask and QC overlay | 16 GB |
 | `warp_m_setup.slurm` | M refinement: create_population + create_source (one-shot) — `references/advanced.md` | 16 GB |
-| `warp_m_create_species.slurm` | M refinement: create_species (per species) | 64 GB |
+| `warp_m_create_species.slurm` | Create a species and verify imports from direct reconstruction | 64 GB |
 | `warp_m_update_mask.slurm` | M refinement: update_mask (between passes only — needs a completed refine first) | 32 GB |
 | `warp_m_refine.slurm` | M refinement: MCore pass (iterative — re-submit each iteration) | 256 GB |
 | `warp_m_export.slurm` | M refinement: re-export refined particles for one species at a time via ts_export_particles | 128 GB |
@@ -58,12 +58,23 @@ If `sinfo -s` lists no partition called `normal` or `gpu`, **do not submit** wit
 
 ---
 
+## Python helpers
+
+| Task | Scripts in `scripts/` |
+|---|---|
+| Read phase definitions and format batch scripts | `phase_manifest.py`, `format_slurm.py` |
+| Check WARP sampling, alignment and geometry | `warp_settings.py`, `alignment_qc.py`, `geometry_qc.py` |
+| Apply exclusions and separate species exports | `apply_exclusions.py`, `isolate_subtomo_export.py` |
+| Size masks, extract candidates and write pilot STARs | `tm_auto_mask.py`, `extract_candidates_parallel.py`, `tm_pilot_star.py` |
+| Reconstruct selected particles and fit their common frame | `reconstruct_m_halfmaps.py`, `m_frame.py` |
+| Check external half-map provenance and verify direct M imports | `halfmap_inputs.py`, `verify_m_import.py` |
+
 ## File Organization
 
 Skill deployment files (shipped with the skill):
 ```
 scripts/                        # SLURM phase scripts (one per phase/sub-phase) + manifest.yml
-                                #   + Python helpers: tm_auto_mask.py, extract_candidates_parallel.py, format_slurm.py
+                                #   + Python helpers listed above
 references/                     # settings, configuration, quickstart, phases, workflow, advanced, gotchas, scripts
 tests/                          # geometry, alignment QC, masks, script contracts, and script behavior
 validate.sh                     # Phase-aware pre-flight check (reads scripts/manifest.yml)

@@ -20,6 +20,11 @@ _CONDUCTOR_SCRIPTS = Path(__file__).resolve().parents[2] / "opus-et-conductor" /
 sys.path.insert(0, str(_CONDUCTOR_SCRIPTS))
 import run_state as _run_state  # noqa: E402
 
+sys.path.insert(0, str(_CONDUCTOR_SCRIPTS.parents[1] / "opus-et-warp" / "scripts"))
+from phase_manifest import load_manifest  # noqa: E402
+
+PHASES = load_manifest()
+
 # Pipe-delimited so parsing is deterministic regardless of name/field widths.
 # NOTE: `squeue --me` needs SLURM >= 20.02 and is rejected outright by older
 # clusters ("unrecognized option '--me'"), so select the user explicitly.
@@ -1389,7 +1394,10 @@ def read_run_state(json_text):
 
 
 def phase_completion(validate_json):
-    return _run_state.phase_status_from_validate(validate_json)
+    completion = _run_state.phase_status_from_validate(validate_json)
+    species = validate_json.get("species")
+    return {(_run_state.phase_key(key, species) if PHASES.get(key, {}).get("requires_species")
+             else key): entry for key, entry in completion.items()}
 
 
 def parse_config(text):

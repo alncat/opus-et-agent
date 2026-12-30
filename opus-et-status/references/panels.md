@@ -84,9 +84,12 @@ one series whose resolution falls off differently from the rest.
 | Tilt-series alignment | `<tiltstack dir>/*/*.aln`, `<tilt-series dir>/*.xml` | 300 s |
 | Runs index (`--runs-parent`) | sibling `.opus_run_state.json` files | 300 s |
 
-Phase rows carry human-readable stage names (mirroring
-`opus-et-warp/scripts/manifest.yml`; unknown phases degrade to a bare
-number), and the attention strip names the parked phase's stage too.
+Phase names and order come from the local `opus-et-warp/scripts/manifest.yml`.
+The attention strip uses the same names. The dashboard reads lifecycle status for
+all species from run state. It polls disk progress for shared phases and the
+species selected at launch with `--species-conf`. The validator reports its
+`TM_LABEL` so these counts stay with the correct species. Older validators
+without a label leave the counts unscoped. Unknown phases keep their identifiers.
 
 The browser tab title stays live when the dashboard is in the background:
 active job count plus a mark when a job fails or a source goes stale. The

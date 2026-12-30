@@ -11,7 +11,7 @@
 
 # =============================================================================
 # Step 1 of M refinement: create population + create source.
-# One-shot per project (run once before any species are added).
+# One-shot per new population (run once before any species are added).
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -36,8 +36,9 @@ export PATH="${WARP_DIR}:$PATH"
 export WARP_FORCE_MRC_FLOAT32=1
 
 cd "$WORK_DIR" || exit 1
-mkdir -p "$M_DIR"
+mkdir -p "$M_DIR" || exit 1
 
+source "$SCRIPT_DIR/scripts/m_guard.sh" || exit 1
 POPULATION_FILE="${M_DIR}/${POPULATION_NAME}.population"
 
 # -----------------------------------------------------------------------------
@@ -49,7 +50,7 @@ else
     echo "Creating population: $POPULATION_NAME"
     MTools create_population \
     --directory "$M_DIR" \
-    --name "$POPULATION_NAME"
+    --name "$POPULATION_NAME" || exit 1
 fi
 
 # -----------------------------------------------------------------------------
@@ -59,7 +60,7 @@ echo "Creating source: $SOURCE_NAME (linked to $POPULATION_FILE)"
 MTools create_source \
 --name "$SOURCE_NAME" \
 --population "$POPULATION_FILE" \
---processing_settings "$TILTSERIES_SETTINGS"
+--processing_settings "$TILTSERIES_SETTINGS" || exit 1
 
 echo ""
 echo "Done. Next: sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/warp_m_create_species.slurm\" (per species)."

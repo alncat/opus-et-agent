@@ -1,6 +1,17 @@
 # Diagnosis catalog (known failures and recovery steps)
 
-Parse `logs/*.err`. Auto-fix only known-and-safe; else escalate with the diagnosis.
+Inspect the head and tail of `logs/*.err` and the tail of `logs/*.out`.
+The following M preparation failures always require review. Keep joint refinement blocked while an import is pending.
+
+| Symptom | Diagnosis | Recovery |
+|---|---|---|
+| Weak axis, inconsistent centers or large displacement | Frame fit lacks support | Inspect unsymmetrized maps, polarity, selection, SYM and DIAMETER before a new fit |
+| Phase 8d checksums incomplete or changed reconstruction inputs | Bundle provenance failed | Restore reviewed inputs or rebuild 8c and 8d in a new directory and repeat Gate 4 |
+| Fitted symmetry or diameter differs | Requested species conflicts with the fitted frame | Compare the species settings with frame.json and the reconstruction pixel size |
+| Source, half-set, particle pose or map mismatch | M import verification failed | Compare population, source, STAR and map headers with the approved bundle |
+| Unverified species import | Import interrupted or verification pending | Check the Mb job and population XML. For an already registered species, resolve discrepancies and rerun Mb with the same inputs and `M_VERIFY_ONLY=1`. See [import recovery](../../opus-et-warp/references/advanced.md#3-create-species) |
+
+### Other job failures
 
 | Symptom in log | Diagnosis | Fix |
 |----------------|-----------|-----|

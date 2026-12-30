@@ -173,3 +173,43 @@ def test_validator_resolves_manifest_and_qc_dependencies(tmp_path):
     assert "TS.rawtlt" in failures("3c", "--before-submit")
     (stack / "TS.xf").unlink()
     assert "Phase 3c alignment QC" in failures("4")
+
+
+def test_conda_probe_uses_manifest_and_respects_assume_env(tmp_path):
+    conf, _ = _minimal_pipeline_conf(tmp_path)
+    tool = tmp_path / 'conda'
+    tool.write_text('#!/bin/bash\necho "$@" >> "$PROBES"\n[[ "$3" == warp ]]\n')
+    tool.chmod(0o755)
+    probes = tmp_path / 'probes'
+    def check(name, *args):
+        result = subprocess.run(['bash', str(WARP/'validate.sh'), '--json', '--phase', '1', *args],
+                                text=True, capture_output=True,
+                                env={**os.environ, 'PATH':str(tmp_path)+':'+os.environ['PATH'],
+                                     'PROBES':str(probes), 'PIPELINE_CONF':str(conf), 'WARP_ENV':name})
+        return [c['message'] for c in json.loads(result.stdout)['checks'] if c['status']=='fail']
+    assert not any('Cannot run Conda' in e for e in check('warp'))
+    assert any('Cannot run Conda' in e for e in check('/missing'))
+    check('warp', '--assume-env')
+    check('warp', '--dry-run')
+    assert probes.read_text().splitlines() == ['run -n warp /bin/true','run -p /missing /bin/true']
+
+
+def test_m_previews_and_species_identity(tmp_path):
+    conf, work = _minimal_pipeline_conf(tmp_path)
+    with conf.open('a') as f:
+        f.write('POPULATION_NAME=sample\nM_DIR=m\nSOURCE_NAME=source\nWARP_ENV=warp\n'
+                'TILTSERIES_SETTINGS=tilt.settings\nREFINE_IMAGEWARP=4x4\n')
+    species = tmp_path/'species.conf'
+    species.write_text('TM_LABEL=ribo\n')
+    def preview(phase, *extra):
+        return subprocess.run(['bash', str(WARP/'validate.sh'), '--phase', phase, '--dry-run',
+                               '--species', str(species), *extra], env={**os.environ, 'PIPELINE_CONF':str(conf)},
+                              capture_output=True, text=True, cwd=work).stdout
+    assert json.loads(preview('Ma','--json'))['species']=='ribo'
+    setup = preview('Ma')
+    assert 'MTools create_population --directory m' in setup and '--processing_settings tilt.settings' in setup
+    refine = preview('Mc')
+    assert 'MCore --population m/sample.population' in refine and '--refine_imagewarp 4x4' in refine
+    assert '--source ' not in refine
+    group = preview('M')
+    assert 'WarpTools create_population' not in group and 'MTools refine' not in group

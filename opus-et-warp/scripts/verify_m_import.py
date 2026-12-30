@@ -10,17 +10,7 @@ from scipy.spatial.transform import Rotation
 import starfile
 
 from reconstruct_m_halfmaps import XYZ, EULER, ORIGIN, SUBSET, TOMO, require, sha, verify
-
-
-def members(population, section, kind):
-    result = {}
-    for link in ET.parse(population).findall(f'{section}/{kind}'):
-        path = (population.parent / link.attrib['Path']).resolve()
-        props = {p.attrib['Name']: p.attrib['Value'] for p in ET.parse(path).findall('Param')}
-        guid = link.attrib['GUID']
-        require(guid and props['GUID'] == guid and guid not in result, f'Invalid {kind} GUID for {path}')
-        result[guid] = path, props
-    return result
+from m_population import members
 
 
 def source_hashes(source, names):

@@ -1671,50 +1671,18 @@ tick(); loadCfg(); loadQc(); setInterval(tick,5000);
 # so an absent entry means it is still waiting on the human.
 GATES = sources._run_state.GATES
 
-# Phase numbers mean nothing to a human, so the table names each stage. These
-# mirror opus-et-warp/scripts/manifest.yml (the canonical map validate.sh
-# reads); the dashboard shows remote data but does not parse remote YAML, so
-# the names are pinned here. Drift shows up as a bare number -- harmless.
-PHASE_DESCRIPTIONS = {
-    "1": "Frame series: motion correction + CTF",
-    "2": "Tilt series import + settings",
-    "3": "Tilt stack export + AreTomo2 alignment",
-    "3a": "Export tilt stacks from WARP",
-    "3b": "AreTomo2 alignment + tilt-angle negation",
-    "3.5": "Update TOMO_DIMS from AreTomo output",
-    "4": "Import AreTomo alignments into WARP",
-    "5": "CTF estimation + tomogram reconstruction",
-    "5a": "Tilt-series CTF estimation",
-    "5b": "Tomogram reconstruction",
-    "6": "Template matching end-to-end",
-    "6a": "Generate PyTOM-ready template from user MRC",
-    "6b": "Generate template-matching sphere mask",
-    "6c": "Generate PyTOM template-matching job XMLs",
-    "6d": "Run PyTOM template matching sequentially",
-    "6e": "Extract template-matching candidates",
-    "6f": "Convert PyTOM XML candidates to STAR",
-    "6g": "Convert PyTOM STAR to WARP-compatible STAR",
-    "7": "Export subtomograms for OPUS-ET training",
-    "8": "OPUS-ET training: heterogeneity + fixed-mode averaging",
-    "8a": "Density-shaped training mask (optional)",
-    "8b": "OPUS-ET heterogeneity training (grad mode)",
-    "8c": "OPUS-ET fixed-mode averaging (half-maps)",
-    "M": "MTools refinement: population, species, MCore, mask, export",
-}
+# Load local pack metadata once. Remote validator output supplies the species.
+PHASE_DESCRIPTIONS = {key: spec["description"] for key, spec in sources.PHASES.items()}
+PHASE_ORDER = {key: i for i, key in enumerate(PHASE_DESCRIPTIONS)}
 
 
-def _phase_sort_key(phase):
-    """Natural order: '3a' after '3', '10' after '5'. A dotted suffix is a
-    follow-up stage (3.5 fixes up what 3a/3b produced), so it sorts after the
-    lettered subphases, matching manifest order."""
-    num, suffix = "", ""
-    for ch in str(phase):
-        if ch.isdigit() and not suffix:
-            num += ch
-        else:
-            suffix += ch
-    return (int(num) if num else 0,
-            1 if suffix.startswith(".") else 0, suffix)
+def _phase_description(key):
+    return PHASE_DESCRIPTIONS.get(key.rsplit(":", 1)[-1], "")
+
+
+def _phase_sort_key(key):
+    species, _, phase = str(key).rpartition(":")
+    return PHASE_ORDER.get(phase, len(PHASE_ORDER)), phase, species
 
 
 def build_phases(run_state, completion):
@@ -1723,11 +1691,16 @@ def build_phases(run_state, completion):
     for phase, entry in ((run_state or {}).get("phases") or {}).items():
         merged.setdefault(str(phase), {})["status"] = (entry or {}).get("status")
     for phase, entry in (completion or {}).items():
+        # Older projects kept a bare lifecycle key. Retain it only if this
+        # phase has no namespaced lifecycle entries.
+        _, sep, bare = str(phase).rpartition(":")
+        if sep and bare in merged and not any(k.endswith(":" + bare) for k in merged):
+            phase = bare
         d = merged.setdefault(str(phase), {})
         d["completion"] = (entry or {}).get("completion")
         d["done"] = (entry or {}).get("done")
         d["total"] = (entry or {}).get("total")
-    return [{"phase": p, "desc": PHASE_DESCRIPTIONS.get(p, ""), **v}
+    return [{"phase": p, "desc": _phase_description(p), **v}
             for p, v in sorted(merged.items(), key=lambda kv: _phase_sort_key(kv[0]))]
 
 
@@ -1772,7 +1745,7 @@ def build_attention(snapshot, jobs, gates, waiting):
                       "text": f"job {j.get('job_id')} ({j.get('name')}) {j.get('state')}"})
 
     if waiting:
-        named = ", ".join(f"{p} ({PHASE_DESCRIPTIONS[p]})" if p in PHASE_DESCRIPTIONS
+        named = ", ".join(f"{p} ({_phase_description(p)})" if _phase_description(p)
                           else p for p in waiting)
         items.append({"level": "action",
                       "text": f"phase {named} parked at a checkpoint"})
@@ -2280,7 +2253,8 @@ def main(argv=None):
 
     pipeline_conf_path = (args.pipeline_conf if args.pipeline_conf.startswith("/")
                           else f"{wd}/{args.pipeline_conf}")
-    validate_cmd = validation_cmd(wd, pipeline_conf_path, args.remote_init)
+    species_conf_path = str(Path(wd) / "opus-et-warp" / args.species_conf)
+    validate_cmd = validation_cmd(wd, pipeline_conf_path, args.remote_init) + ["--species", species_conf_path]
 
     def fetch_validate():
         res = client.run(validate_cmd, timeout=180)
@@ -2382,7 +2356,7 @@ def main(argv=None):
 
     editor = config_edit.ConfigEditor(
         client,
-        species_conf_path=f"{wd}/opus-et-warp/{args.species_conf}",
+        species_conf_path=species_conf_path,
         pipeline_conf_path=pipeline_conf_path,
         validate_cmd=validate_cmd + ["--config-only"],
         expects_json=True,

@@ -125,3 +125,16 @@ def test_convert_warp_is_called_with_its_real_signature(script):
         assert re.search(r"convert_warp\s+\S+\s+\S*ANGPIX", call), call
     if calls:
         assert re.search(r"\[\s*!\s*-s\s", text), "check the converted STAR exists"
+
+
+def test_conda_and_optional_metadata():
+    phases = _manifest()
+    assert phases['legacy_fixed']['optional'] is True
+    assert 'legacy_fixed' not in phases['8']['members']
+    assert set(phases['M']['required_conda']) == {'WARP_ENV', 'OPUSET_ENV'}
+    for key, spec in phases.items():
+        if 'members' in spec:
+            continue
+        script = (SCRIPTS / spec['scripts'][0]).read_text()
+        activations = set(re.findall(r'conda activate "\$\{?(\w+)', script))
+        assert set(spec.get('required_conda', [])) == activations, key

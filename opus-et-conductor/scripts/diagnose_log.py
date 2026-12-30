@@ -34,6 +34,58 @@ class DiagnosticRule:
 
 RULES: tuple[DiagnosticRule, ...] = (
     DiagnosticRule(
+        rule_id="m_import_pending",
+        pattern=re.compile(r"Unverified species import|Pending import or population changed|"
+                           r"Resolve the pending import|File exists: .*\.population\.import-pending", re.I),
+        diagnosis="A population import is incomplete or its recorded inputs changed.",
+        remediation="Check the Mb job and population XML. If the species was registered, restore the "
+                    "reviewed inputs and rerun Mb with M_VERIFY_ONLY=1. Keep Mc blocked until verified.",
+        safe_autofix=False, escalate=True, priority=5,
+    ),
+    DiagnosticRule(
+        rule_id="m_bundle_changed",
+        pattern=re.compile(r"Phase 8d (?:checksums are incomplete|inputs changed)|"
+                           r"Changed reconstruction (?:input|output)|Incomplete reconstruction record|"
+                           r"M input paths differ|M inputs must refer to the same reconstruction", re.I),
+        diagnosis="The M maps, mask or STAR failed the reconstruction provenance checks.",
+        remediation="Compare reconstruction.json and inputs.sha256 with the reviewed bundle. Restore "
+                    "that bundle or rebuild 8c/8d in a new directory and repeat Gate 4 review.",
+        safe_autofix=False, escalate=True, priority=5,
+    ),
+    DiagnosticRule(
+        rule_id="m_frame_mismatch",
+        pattern=re.compile(r"Fitted symmetry or diameter differs from requested import", re.I),
+        diagnosis="The requested M import disagrees with the fitted frame.",
+        remediation="Compare SYM and DIAMETER against frame.json and the reconstruction pixel size. "
+                    "Use the approved settings or repeat 8c/8d and Gate 4 for a new fit.",
+        safe_autofix=False, escalate=True, priority=5,
+    ),
+    DiagnosticRule(
+        rule_id="m_frame_fit",
+        pattern=re.compile(r"Weak or ambiguous (?:symmetry|perpendicular twofold) axis|"
+                           r"Insufficient half-map (?:agreement for centering|support for symmetry axis)|"
+                           r"Half-map density centers disagree|Large fitted displacement|"
+                           r"Insufficient density for centering|Invalid molecular diameter or box for frame fitting|"
+                           r"Automatic fitting supports Cn and Dn only", re.I),
+        diagnosis="Phase 8c could not establish a reliable common frame.",
+        remediation="Review the unsymmetrized maps, selected particles, polarity, SYM and DIAMETER "
+                    "before authorizing a new fit or manual transform.",
+        safe_autofix=False, escalate=True, priority=5,
+    ),
+    DiagnosticRule(
+        rule_id="m_import_verification",
+        pattern=re.compile(r"Imported particle count mismatch|Tomogram name or row order mismatch|"
+                           r"Source hash mismatch|Half-set assignment mismatch|Species metadata mismatch|"
+                           r"Invalid imported (?:mask|half[12]) map|Expected exactly one new species named|"
+                           r"Invalid (?:Source|Species) GUID|Expected one registered source at|"
+                           r"Unregistered tomograms in|Ambiguous source file|"
+                           r"(?:Position|Rotation) error \S+ (?:angstroms|degrees)", re.I),
+        diagnosis="The M species or its registered source failed verification.",
+        remediation="Compare the population, source hashes, imported STAR and volume headers with the "
+                    "approved inputs. Resolve discrepancies before verification or joint refinement.",
+        safe_autofix=False, escalate=True, priority=5,
+    ),
+    DiagnosticRule(
         rule_id="stale_pose_pkl",
         pattern=re.compile(
             r"PoseTracker\.load|Input rotations have shape.*expected",

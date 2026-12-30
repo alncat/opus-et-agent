@@ -254,6 +254,16 @@ def _tool_exclude_tomostar(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_VALIDATION_EXPORTS = {
+    "8c": ("ANALYZE_EPOCH", "M_RECON_DIR", "M_AUTO_FRAME", "M_FRAME_JSON", "SYM",
+           "DIAMETER", "M_SELECTION_STAR", "M_FOURIER_RADIUS", "M_SPLIT_SEED"),
+    "8d": ("M_RECON_DIR", "M_HALFMAP_THRESHOLD"),
+    "Mb": ("M_RECON_DIR", "M_VERIFY_ONLY", "SYM", "DIAMETER", "SOURCE_NAME",
+           "PROCESSING_DIR", "OPUSET_ENV", "M_DIR", "POPULATION_NAME"),
+    "Mc": ("M_DIR", "POPULATION_NAME"),
+}
+
+
 def _tool_validate_phase(args: dict[str, Any]) -> dict[str, Any]:
     validate_sh = _skill_path("opus-et-warp", "validate.sh")
     cmd = ["bash", str(validate_sh), "--json"]
@@ -271,10 +281,12 @@ def _tool_validate_phase(args: dict[str, Any]) -> dict[str, Any]:
         cmd.append("--config-only")
 
     env = os.environ.copy()
-    # Forward only the reconstruction settings used by the validator.
-    for key in ("ANALYZE_EPOCH", "M_RECON_DIR"):
-        if key in args.get("_reconstruction_exports", {}):
-            env[key] = str(args["_reconstruction_exports"][key])
+    # Never inject arbitrary sbatch exports into the validator process.
+    exports = args.get("_phase_exports", {})
+    for key in _VALIDATION_EXPORTS.get(args.get("phase"), ()):
+        if key in exports:
+            env[key] = str(exports[key])
+            cmd += ["--expect-export", key]
     if args.get("pipeline_conf"):
         env["PIPELINE_CONF"] = str(args["pipeline_conf"])
 
@@ -711,8 +723,8 @@ def _tool_submit_phase(args: dict[str, Any], *, sweep_spec=None) -> dict[str, An
             val_args["species_conf"] = str(conf)
         if canonical in {"3c", "3.5", "5c"}:
             val_args["before_submit"] = True
-        if canonical == "8c":
-            val_args["_reconstruction_exports"] = extra_exports
+        if canonical in _VALIDATION_EXPORTS:
+            val_args["_phase_exports"] = extra_exports
         validation = _tool_validate_phase(val_args)
         if validation["returncode"] != 0:
             checks = (validation.get("report") or {}).get("checks") if isinstance(validation.get("report"), dict) else []
@@ -1223,7 +1235,7 @@ TOOLS: list[dict[str, Any]] = [
                 "partition": {"type": "string", "description": "Optional SLURM --partition override."},
                 "gres": {"type": "string", "description": "Optional SLURM --gres override (e.g. 'gpu:4')."},
                 "tomo": {"type": "string", "description": "Required for tm_pilot. Active tomostar basename without extension."},
-                "extra_exports": {"type": "object", "description": "For select_state, supply SELECT_CLUSTERS as approved space-separated indices. For 8c, pin ANALYZE_EPOCH and optionally supply M_SELECTION_STAR and M_RECON_DIR."},
+                "extra_exports": {"type": "object", "description": "For select_state supply SELECT_CLUSTERS as approved space-separated indices. For 8c pin ANALYZE_EPOCH and optionally set M_SELECTION_STAR, M_RECON_DIR, M_AUTO_FRAME or M_FRAME_JSON. For Mb use M_VERIFY_ONLY=1 to verify a pending import. Set literal SYM and DIAMETER in species.conf."},
                 "request_id": {"type": "string", "description": "Stable logical submission ID. Reuse on retry; use a new ID for an intentional new run."},
                 "dry_run": {"type": "boolean", "default": False},
             },

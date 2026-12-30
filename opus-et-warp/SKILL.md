@@ -1,6 +1,6 @@
 ---
 name: opus-et-warp
-description: "Use when the user is processing cryo-ET data with WARP, AreTomo2, PyTOM or OPUS-ET: importing frame or tilt series from MDOCs, CTF estimation, tilt-series alignment, template matching, exporting subtomograms, M refinement, or training an OPUS-ET heterogeneity model. Also use on mentions of tomostar files, WarpTools, .st/.rawtlt stacks, defocus handedness, ts_export_particles, pipeline.conf or species.conf, or SLURM jobs for GPU tomography."
+description: "Use when processing cryo-ET data with WARP, AreTomo2, PyTOM or OPUS-ET for MDOC frame or tilt import, CTF estimation, tilt-series alignment, template matching, exporting subtomograms, single- or multi-species M refinement, joint populations, independent controls, restarts, or training an OPUS-ET heterogeneity model. Also use for tomostar files, WarpTools, .st/.rawtlt stacks, defocus handedness, ts_export_particles, pipeline.conf or species.conf, or SLURM jobs for GPU tomography."
 ---
 
 # WARP/OPUS-ET Cryo-ET Processing Workflow
@@ -85,6 +85,8 @@ The run-directory layout each phase writes into (`warp_frameseries/`, `warp_tilt
 **Per-script reference and run-directory layout:** read [scripts.md](./references/scripts.md)
 
 **For detailed troubleshooting and script patterns:** read [gotchas.md](./references/gotchas.md)
+
+**For multi-species M refinement, control populations, restarts and per-species masks** read [multi-species.md](./references/multi-species.md) before choosing the population or starting a pass.
 
 **For MTools refinement and OPUS-ET averaging:** read [advanced.md](./references/advanced.md)
 

@@ -294,14 +294,14 @@ def test_build_phases_sorts_dotted_followups_after_lettered_subphases():
 def test_build_phases_carry_human_readable_descriptions():
     """A bare phase number forces the reader to memorize the pipeline; each
     row must name its stage. Names mirror manifest.yml; an unknown phase
-    (validate.sh fallbacks like 8d, Ma) degrades to an empty string."""
+    still degrades to an empty string."""
     got = status_server.build_phases(
         {"phases": {"5": {"status": "running"}, "3.5": {"status": "done"},
                     "8d": {"status": "pending"}}}, {})
     by_phase = {p["phase"]: p for p in got}
     assert by_phase["5"]["desc"] == "CTF estimation + tomogram reconstruction"
     assert by_phase["3.5"]["desc"].startswith("Update TOMO_DIMS")
-    assert by_phase["8d"]["desc"] == ""
+    assert "mask" in by_phase["8d"]["desc"]
 
 
 def test_build_gates_marks_a_gate_without_a_checkpoint_as_unapproved():
@@ -1299,6 +1299,7 @@ fi
 ''')
 
     def run(cmd, timeout):
+        assert cmd[cmd.index("--species")+1] == str(script.parent / "species_ribo.conf")
         proc = subprocess.run(cmd, capture_output=True, text=True)
         return SimpleNamespace(rc=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
@@ -1320,4 +1321,18 @@ fi
     monkeypatch.setattr(status_server.poller_mod, 'Poller', Poll)
     monkeypatch.setattr(status_server.config_edit, 'ConfigEditor', editor)
     with pytest.raises(WiringChecked):
-        status_server.main(['--host', 'local-fixture', '--work-dir', str(tmp_path)])
+        status_server.main(['--host', 'local-fixture', '--work-dir', str(tmp_path),
+                            '--species-conf', 'species_ribo.conf'])
+
+
+def test_scoped_phase_order_and_completion():
+    phases = dict.fromkeys(['ribo:8c', 'other:8c', 'ribo:select_state', 'Mc', '1', '5c',
+                            'ribo:tm_pilot', 'ribo:analysis'], {'status':'running'})
+    checks = [{'phase': key, 'status':'phase_completion', 'done':1, 'total':2} for key in ('1','8c')]
+    completion = status_server.sources.phase_completion({'species':'ribo', 'checks':checks})
+    rows = status_server.build_phases({'phases':phases}, completion)
+    assert [r['phase'] for r in rows] == ['1','5c','ribo:tm_pilot','ribo:analysis',
+                                            'ribo:select_state','other:8c','ribo:8c','Mc']
+    assert all(row['desc'] for row in rows)
+    assert 'direct' in rows[-2]['desc'].lower()
+    assert [row['phase'] for row in rows if 'done' in row] == ['1','ribo:8c']

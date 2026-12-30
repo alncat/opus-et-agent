@@ -81,3 +81,16 @@ def test_cli_outputs_json(tmp_path):
     data = json.loads(proc.stdout)
     assert data["status"] == "diagnosed"
     assert data["matches"][0]["rule_id"] == "rlimit_bad_alloc"
+
+
+@pytest.mark.parametrize('message,rule', [
+    ('Unverified species import. Resolve m/test.population.import-pending before MCore.', 'm_import_pending'),
+    ('Phase 8d checksums are incomplete or M inputs have changed', 'm_bundle_changed'),
+    ('Fitted symmetry or diameter differs from requested import', 'm_frame_mismatch'),
+    ('Weak or ambiguous symmetry axis. Inspect maps and SYM before overriding', 'm_frame_fit'),
+    ('Half-set assignment mismatch', 'm_import_verification'),
+])
+def test_m_diagnostics_require_review(message, rule):
+    result = dl.diagnose_sections([('out_tail','ERROR: '+message)])
+    assert result['matches'][0]['rule_id'] == rule
+    assert result['escalate'] and not result['safe_autofix']

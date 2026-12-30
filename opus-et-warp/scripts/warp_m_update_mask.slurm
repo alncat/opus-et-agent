@@ -44,39 +44,11 @@ export WARP_FORCE_MRC_FLOAT32=1
 
 cd "$WORK_DIR" || exit 1
 
+source "$SCRIPT_DIR/scripts/m_guard.sh" || exit 1
 POPULATION_FILE="${M_DIR}/${POPULATION_NAME}.population"
-if [ -d "${M_DIR}/species/${SPECIES_BASE}" ]; then
-    SPECIES_DIRS=("${M_DIR}/species/${SPECIES_BASE}")
-else
-    mapfile -t SPECIES_DIRS < <(find "${M_DIR}/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" 2>/dev/null | sort)
-fi
-
-if [ ${#SPECIES_DIRS[@]} -eq 0 ]; then
-    echo "ERROR: species '$SPECIES_BASE' not found under ${M_DIR}/species/"
-    echo "       Run scripts/warp_m_create_species.slurm first."
-    exit 1
-fi
-if [ ${#SPECIES_DIRS[@]} -gt 1 ]; then
-    echo "ERROR: SPECIES_BASE='$SPECIES_BASE' matched multiple species directories:"
-    printf '  %s\n' "${SPECIES_DIRS[@]}"
-    echo "       Set SPECIES_BASE to the full hashed directory name, e.g. SPECIES_BASE='ribosome_1199b7f2'."
-    exit 1
-fi
-
-SPECIES_DIR="${SPECIES_DIRS[0]}"
-SPECIES_NAME=$(basename "$SPECIES_DIR")
-SPECIES_FILE="${SPECIES_DIR}/${SPECIES_NAME}.species"
-if [ ! -f "$SPECIES_FILE" ]; then
-    SPECIES_FILE="${SPECIES_DIR}/${SPECIES_BASE}.species"
-fi
-if [ -n "$MAP_OVERRIDE" ]; then
-    MAP="$MAP_OVERRIDE"
-else
-    MAP="${SPECIES_DIR}/${SPECIES_NAME}_filt.mrc"
-    if [ ! -f "$MAP" ]; then
-        MAP="${SPECIES_DIR}/${SPECIES_BASE}_filt.mrc"
-    fi
-fi
+SPECIES_FILE=$(python3 "$SCRIPT_DIR/scripts/m_population.py" member "$POPULATION_FILE" "$SPECIES_BASE") || exit 1
+SPECIES_DIR=$(dirname "$SPECIES_FILE")
+MAP="${MAP_OVERRIDE:-${SPECIES_FILE%.species}_filt.mrc}"
 
 if [ ! -f "$MAP" ]; then
     echo "ERROR: input map not found: $MAP"
@@ -99,7 +71,7 @@ MTools update_mask \
 --species "$SPECIES_FILE" \
 --map "$MAP" \
 --threshold "$THRESHOLD" \
---dilate "$DILATE"
+--dilate "$DILATE" || exit $?
 
 echo ""
 echo "Done. Next: re-run scripts/warp_m_refine.slurm to refine with the new mask."

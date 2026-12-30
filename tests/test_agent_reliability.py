@@ -292,3 +292,55 @@ def test_direct_reconstruction_validates_exported_epoch(tmp_path, monkeypatch):
             srv._tool_submit_phase(dict(req, extra_exports=overrides))
     result = srv._tool_submit_phase(dict(req, extra_exports={"ANALYZE_EPOCH": 0}))
     assert result["phase"] == "ribo:8c" and result["validation"]["returncode"] == 0
+
+
+@pytest.mark.parametrize("sym,exports,error", [
+    ("C1", {"M_AUTO_FRAME": 2}, "M_AUTO_FRAME"),
+    ("O", {"M_AUTO_FRAME": 0}, None),
+    ("O", {"M_FRAME_JSON": "manual.json"}, None),
+    ("C1", {"DIAMETER": 250}, "DIAMETER"),
+    ("C1", {"SYM": "D7"}, "SYM"),
+])
+def test_reconstruction_export_validation(tmp_path, sym, exports, error):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/reconstruct_m_halfmaps.slurm").touch()
+    (tmp_path / "manual.json").write_text('{"R":[[1,0,0],[0,1,0],[0,0,1]],"t":[0,0,0]}')
+    (tmp_path / "pipeline.conf").write_text(
+        f"WORK_DIR={tmp_path}\nMDOC_DIR={tmp_path}\nCTF_VOLTAGE=200\nOPUSET_ENV=test\n"
+        "CTF_DEFOCUS_MIN=1\nCTF_DEFOCUS_MAX=5\nTOMOSTAR_DIR=$WORK_DIR/tomostar\n")
+    (tmp_path / "species.conf").write_text(
+        f"TM_LABEL=ribo\nOUTPUT_DIR=training\nOUTPUT_ANGPIX=3\nSYM={sym}\nDIAMETER=300\n"
+        'M_AUTO_FRAME="${M_AUTO_FRAME:-1}"\nM_FRAME_JSON="${M_FRAME_JSON:-}"\n'
+        'M_RECON_DIR="${M_RECON_DIR:-$WORK_DIR/m_inputs}"\n')
+    rs = srv._mod("run_state")
+    with rs.edit_state(tmp_path) as state:
+        rs.record_checkpoint(state, "state_selection", "approved", species="ribo")
+    req = dict(work_dir=str(tmp_path), phase="8c", script="reconstruct_m_halfmaps.slurm",
+               skill_dir=str(tmp_path), species="ribo", dry_run=True,
+               extra_exports=dict(exports, ANALYZE_EPOCH=0))
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            srv._tool_submit_phase(req)
+    else:
+        assert srv._tool_submit_phase(req)["validation"]["returncode"] == 0
+
+
+def test_mb_exports_reach_preflight(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/warp_m_create_species.slurm").touch()
+    (tmp_path / "pipeline.conf").write_text(
+        f"WORK_DIR={tmp_path}\nMDOC_DIR={tmp_path}\nCTF_VOLTAGE=200\nWARP_ENV=warp\n"
+        "CTF_DEFOCUS_MIN=1\nCTF_DEFOCUS_MAX=5\nTOMOSTAR_DIR=$WORK_DIR/tomostar\n"
+        "WARP_DIR=warp\nCONDA_LIB=lib\nM_DIR=m\nPOPULATION_NAME=pop\n")
+    (tmp_path / "species.conf").write_text(
+        "TM_LABEL=ribo\nSPECIES_BASE=ribo\nDIAMETER=300\nSYM=C1\nLOWPASS=15\nANGPIX_RESAMPLE=2\n"
+        "M_HALF1=a\nM_HALF2=b\nM_MASK=c\nM_PARTICLES_STAR=d\n")
+    rs = srv._mod("run_state")
+    with rs.edit_state(tmp_path) as state:
+        rs.record_checkpoint(state, "refine", "approved", species="ribo")
+    req = dict(work_dir=str(tmp_path), phase="Mb", script="warp_m_create_species.slurm",
+               skill_dir=str(tmp_path), species="ribo", dry_run=True)
+    for exports, error in [({"M_VERIFY_ONLY":2}, "M_VERIFY_ONLY"), ({"M_RECON_DIR":"bundle"}, "SOURCE_NAME"),
+                           ({"M_VERIFY_ONLY":1}, "M_RECON_DIR")]:
+        with pytest.raises(RuntimeError, match=error):
+            srv._tool_submit_phase(dict(req, extra_exports=exports))

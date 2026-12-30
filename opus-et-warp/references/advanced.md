@@ -20,19 +20,14 @@ three volumes at import via `--angpix_resample`.
 
 ### 1. Create Population
 
-**Group distinct species sharing the same data source.** Keep overlapping control selections such as C1 and D7 comparisons in separate populations. A
-population is tied to a *data source* (the tilt-series + CTF + alignments), not
-to a particular molecule. When the user has run multi-template TM (ribosome,
-26S, HSP, …) against the same tilt series, all of those species belong in
-**one** population — they share the same image-warp grid, per-tilt CTF, and
-stage geometry, and M jointly refines those shared parameters across species in
-each pass. Creating one population per template wastes compute and prevents
-joint refinement of the shared imaging model.
+For several species or a restart, first follow the
+[multi-species refinement guide](multi-species.md). Use one population for
+compatible distinct targets sharing the same imaging model. Keep overlapping
+selections and symmetry comparisons in isolated workspaces.
 
-Add each molecule with a separate `warp_m_create_species.slurm` invocation
-(re-run the script with a different `SPECIES_BASE` and matching half-maps /
-mask / particles STAR), pointing every invocation at the **same**
-`POPULATION_NAME`.
+Run setup once for a new population. Add each member separately with
+`warp_m_create_species.slurm` and its own `SPECIES_CONF`. Continue a verified
+existing population at step 4.
 
 ```bash
 MTools create_population \
@@ -102,6 +97,11 @@ SPECIES_BASE=nucleosome_1199b7f2
 ```
 
 ### 4. Run Refinement (MCore)
+
+Use `warp_m_refine.slurm` for one pass over the entire registered population.
+The wrapper checks the active files and logs the members and build before
+launch. The command below illustrates a configured 4×4 grid.
+
 ```bash
 MCore \
     --population "$M_DIR"/<population>.population \
@@ -130,13 +130,14 @@ protein density and excludes solvent — that contour value is the threshold.
 There is no universal default; it depends on map scaling and resolution.
 
 ```bash
-SPECIES_DIR=$(find "$M_DIR/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" | head -1)
-SPECIES_NAME=$(basename "$SPECIES_DIR")
+POPULATION_FILE="$M_DIR/$POPULATION_NAME.population"
+SPECIES_FILE=$(python3 "$SKILL_DIR/scripts/m_population.py" member "$POPULATION_FILE" "$SPECIES_BASE") || exit 1
+SPECIES_DIR=$(dirname "$SPECIES_FILE")
 
 MTools update_mask \
-    --population "$M_DIR"/<population>.population \
-    --species "${SPECIES_DIR}/${SPECIES_BASE}.species" \
-    --map "${SPECIES_DIR}/${SPECIES_BASE}_filt.mrc" \
+    --population "$POPULATION_FILE" \
+    --species "$SPECIES_FILE" \
+    --map "${SPECIES_FILE%.species}_filt.mrc" \
     --threshold <threshold> \
     --dilate 2
 # Then re-run refinement
@@ -149,7 +150,9 @@ MCore writes `<species>_particles.star` in WARP-flavored STAR format, but
 is therefore a two-step pipeline:
 
 ```bash
-SPECIES_DIR=$(find "$M_DIR/species" -maxdepth 1 -type d -name "${SPECIES_BASE}_*" | head -1)
+POPULATION_FILE="$M_DIR/$POPULATION_NAME.population"
+SPECIES_FILE=$(python3 "$SKILL_DIR/scripts/m_population.py" member "$POPULATION_FILE" "$SPECIES_BASE") || exit 1
+SPECIES_DIR=$(dirname "$SPECIES_FILE")
 
 # Step 1: convert WARP-style particles.star → RELION-style <name>_relion.star
 # (positional pixel size: MCore coordinates are in Å; output lands next to the input)
@@ -188,39 +191,30 @@ RELION or another downstream tool.
 
 ### Complete refinement workflow
 
-Five SLURM wrappers, mapped to the natural cardinality of each step:
+Run each phase at the appropriate scope.
 
 | Script | Cardinality | Purpose |
 |---|---|---|
 | `warp_export_particles.slurm` | once | export the initial particles (canonical Phase 7) |
-| `warp_m_setup.slurm` | once per project | `create_population` + `create_source` |
+| `warp_m_setup.slurm` | once per new population | `create_population` + `create_source` |
 | `warp_m_create_species.slurm` | once per species | `create_species` (re-run with a different `SPECIES_BASE` to add another species to the same population) |
 | `warp_m_update_mask.slurm` | between passes only | `update_mask` — must run AFTER at least one refinement pass (consumes `<species>_filt.mrc`) and BEFORE the next pass; no point after the final pass |
-| `warp_m_refine.slurm` | iterative | one MCore pass — re-submit each iteration |
+| `warp_m_refine.slurm` | once per population per round | one MCore pass for all registered members |
 | `warp_m_export.slurm` | once per species after convergence | `dsdsh convert_warp` on that species' `*_particles.star`, then `ts_export_particles` on the resulting `*_relion.star`; writes a species-specific output STAR |
 
-Typical order (with iteration):
-
-```bash
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_export_particles.slurm"    # initial particles
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_setup.slurm"             # population + source (one-shot)
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_create_species.slurm"    # add species A (repeat for B, C…)
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_refine.slurm"            # pass 1 (mask = the one from create_species)
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_update_mask.slurm"       # optional: re-tighten mask using pass-1 map
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_refine.slurm"            # pass 2 with the updated mask
-# (repeat refine ± update_mask until converged)
-sbatch --export=ALL,SKILL_DIR="$SKILL_DIR" "$SKILL_DIR/scripts/warp_m_export.slurm"            # re-export one converged species; repeat per species
-```
+Run each phase through the conductor guard and verify completion before
+advancing. For a new population the sequence is Ma, Mb per member, Mc,
+then optional Md per member before the next Mc. Use Me for requested exports.
+See [configuration.md](configuration.md) for `SPECIES_CONF` selection.
 
 **Mask cadence.** The first refinement pass uses the mask supplied to
 `warp_m_create_species.slurm`. `update_mask` reads the filtered half-map
 (`<species>_filt.mrc`) produced by a refinement pass, so it can only run
 *after* a pass has completed and only matters *before* a subsequent pass.
 
-Scripts auto-resolve the WARP-appended `_<hash>` suffix on `SPECIES_BASE` via
-`find "$M_DIR/species" -name "${SPECIES_BASE}_*"`, but export scripts deliberately fail
-when that pattern matches multiple directories. In that case, set
-`SPECIES_BASE` to the full `<species>_<hash>` directory name.
+Mask updates resolve the registered member from the population XML.
+For export, check the target against the registered path and use the full
+`<species>_<hash>` folder if the base name is ambiguous.
 
 ### Variable naming (consistent with the rest of the skill)
 

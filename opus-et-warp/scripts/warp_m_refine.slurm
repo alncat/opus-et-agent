@@ -42,6 +42,7 @@ export WARP_FORCE_MRC_FLOAT32=1
 
 cd "$WORK_DIR" || exit 1
 
+source "$SCRIPT_DIR/scripts/m_guard.sh" || exit 1
 POPULATION_FILE="${M_DIR}/${POPULATION_NAME}.population"
 if [ ! -f "$POPULATION_FILE" ]; then
     echo "ERROR: population not found: $POPULATION_FILE"
@@ -60,14 +61,17 @@ MCORE_ARGS=(--population "$POPULATION_FILE" --perdevice_refine "$PERDEVICE_REFIN
 [ "$REFINE_PARTICLES" = "1" ]   && MCORE_ARGS+=(--refine_particles)
 [ "$CTF_DEFOCUS" = "1" ]        && MCORE_ARGS+=(--ctf_defocus)
 
+# Record the actual build and registered participants for this pass.
+python3 "$SCRIPT_DIR/scripts/m_population.py" audit "$POPULATION_FILE" || exit 1
+for binary in MCore WarpWorker libNativeAcceleration.so; do
+    if [[ -f "$WARP_DIR/$binary" ]]; then
+        sha256sum "$WARP_DIR/$binary" || exit 1
+    fi
+done
 echo "Running MCore on $POPULATION_FILE"
 echo "  args: ${MCORE_ARGS[*]}"
 
-MCore "${MCORE_ARGS[@]}" || exit $?
+"$WARP_DIR/MCore" "${MCORE_ARGS[@]}" || exit $?
 
 echo ""
-echo "Done. Refined half maps in ${M_DIR}/species/<name>/<species>_half1.mrc and <species>_half2.mrc."
-echo "Next options:"
-echo "  - update mask:        sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/warp_m_update_mask.slurm\""
-echo "  - another pass:       sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/warp_m_refine.slurm\""
-echo "  - export refined:     sbatch --export=ALL,SKILL_DIR=\"$SCRIPT_DIR\" \"$SCRIPT_DIR/scripts/warp_m_export.slurm\""
+echo "MCore exited successfully. Verify the saved version and both half-maps of every registered species."

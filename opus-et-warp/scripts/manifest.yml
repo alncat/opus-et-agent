@@ -133,9 +133,6 @@ phases:
       - TOMO_DIM_Z
     required_tools:
       - AreTomo2
-      - headerPyTom
-    required_conda:
-      - PYTOM_ENV
     outputs:
       - tiltstack/TS_XXX/TS_XXX_ali.mrc
       - tiltstack/TS_XXX/TS_XXX.tlt
@@ -157,9 +154,8 @@ phases:
       - TOMOSTAR_DIR
       - TILTSTACK_DIR
       - ALIGN_ANGPIX
-      - OPUSET_ENV
     required_conda:
-      - OPUSET_ENV
+      - QC_ENV
     outputs:
       - "gate1_qc/alignment/TS_XXX_alignment.png"
       - "gate1_qc/alignment/TS_XXX_alignment.json"
@@ -301,9 +297,8 @@ phases:
       - PROCESSING_DIR
       - FRAMESERIES_DIR
       - ALIGN_ANGPIX
-      - OPUSET_ENV
     required_conda:
-      - OPUSET_ENV
+      - QC_ENV
     outputs:
       - "gate1_qc/geometry/TS_XXX_geometry.png"
       - "gate1_qc/geometry/TS_XXX_geometry.json"
@@ -440,6 +435,8 @@ phases:
       - PYTOM_ENV
       - TM_BOX_SIZE
       - DIAMETER
+    required_conda:
+      - PYTOM_ENV
     required_tools:
       - headerPyTom
       - localization.py
@@ -744,6 +741,8 @@ phases:
       - TM_LABEL
       - OUTPUT_DIR
       - OPUSET_ENV
+    required_conda:
+      - OPUSET_ENV
     required_tools:
       - dsdsh
 
@@ -783,6 +782,7 @@ phases:
       - ${M_RECON_DIR}/reconstruction.json
 
   legacy_fixed:
+    optional: true
     description: "Standalone legacy homogeneous training outside the species workflow"
     requires_species: true
     required_gates:
@@ -872,6 +872,8 @@ phases:
       - POPULATION_NAME
       - SOURCE_NAME
       - TILTSERIES_SETTINGS
+    required_conda:
+      - WARP_ENV
     required_tools:
       - MTools
 
@@ -904,6 +906,9 @@ phases:
       - PROCESSING_DIR
       - OPUSET_ENV
       - M_VERIFY_ONLY
+    required_conda:
+      - WARP_ENV
+      - OPUSET_ENV
     required_tools:
       - MTools
 
@@ -921,6 +926,8 @@ phases:
       - WARP_ENV
       - M_DIR
       - POPULATION_NAME
+    required_conda:
+      - WARP_ENV
     required_tools:
       - MCore
 
@@ -940,6 +947,8 @@ phases:
       - POPULATION_NAME
       - SPECIES_BASE
       - M_MASK_THRESHOLD
+    required_conda:
+      - WARP_ENV
     required_tools:
       - MTools
 
@@ -963,6 +972,9 @@ phases:
       - COORDS_ANGPIX
       - TILTSERIES_SETTINGS
       - OPUSET_ENV
+    required_conda:
+      - OPUSET_ENV
+      - WARP_ENV
     required_tools:
       - WarpTools
       - dsdsh

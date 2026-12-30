@@ -4,10 +4,10 @@ import re
 import sys
 
 MANIFEST = Path(__file__).with_name("manifest.yml")
-FIELDS = ("scripts", "required_vars", "required_tools", "checks", "exclusions")
+FIELDS = ("scripts", "required_vars", "required_tools", "required_conda", "checks", "exclusions")
 KNOWN_FIELDS = set(FIELDS) | {
     "description", "optional", "requires_species", "members", "also_in", "required_gates",
-    "optional_vars", "required_conda", "outputs", "per_tomostar_outputs", "pre_checks",
+    "optional_vars", "outputs", "per_tomostar_outputs", "pre_checks",
 }
 CHECKS = {"alignment", "geometry", "tm_box"}
 EXCLUSIONS = {"tomostar", "jobs", "particles", "star", "export"}
@@ -55,6 +55,12 @@ def load_manifest(path=MANIFEST):
         if spec.get("requires_species") not in ("true", "false"):
             raise ValueError(f"Invalid requires_species for {phase}")
         spec["requires_species"] = spec["requires_species"] == "true"
+        if spec.get("optional", "false") not in ("true", "false"):
+            raise ValueError(f"Invalid optional for {phase}")
+        spec["optional"] = spec.get("optional") == "true"
+        if any(name not in {"WARP_ENV", "PYTOM_ENV", "OPUSET_ENV", "QC_ENV"}
+               for name in spec.get("required_conda", [])):
+            raise ValueError(f"Unknown Conda environment key for {phase}")
         for key in (*FIELDS, "required_gates", "members", "also_in"):
             values = spec.get(key, [])
             if (not isinstance(values, list) or len(set(values)) != len(values)

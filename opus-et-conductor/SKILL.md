@@ -91,6 +91,10 @@ Serialize exports sharing a WARP tree. WARP writes to `subtomo/` first, then
 `warp_export_particles.slurm` moves it to `DATADIR` and rewrites STAR paths.
 Existing particles block export by default. Track phases as `<species>:<phase>`.
 Joint MCore uses one `M` entry and needs every participant's refinement approval.
+Before combining or restarting populations, follow the Warp skill's
+[multi-species refinement guide](../opus-et-warp/references/multi-species.md).
+Check overlap and writable paths first. Keep independent controls in separate
+run directories with their own state. Verify all members before marking a pass complete.
 
 ## Visualization finale
 After a high-res map + poses exist, hand off to the `opus-et-visualize` skill.

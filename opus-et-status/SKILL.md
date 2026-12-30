@@ -37,9 +37,8 @@ the remote scripts and scientific Python packages listed in [panels.md](./refere
   `--tiltseries-dir` / `--frameseries-dir` / `--tiltstack-dir` / `--m-dir` -- e.g. after a
   rebuild into `warp_tiltseries_v2`, a hard-coded `warp_tiltseries/` shows a
   stale or empty tree. The Frames notes say which folders were read.
-- `--species-conf` defaults to `species.conf`; pass it only to start on a
-  different one. Naming a conf that is not there is not fatal -- the Config tab
-  says which file it could not read and every other panel still fills.
+- `--species-conf` defaults to `species.conf`. It selects the species for disk
+  progress and the initial Config tab. The Config tab reports missing files.
 - `--remote-init` supplies shell initialization for remote Python/rendering commands.
 - `--runs-parent` enables discovery of sibling run directories in the Runs tab.
 - One active run per instance. To watch a second run, start another instance on a
@@ -71,7 +70,7 @@ filter treats overlays whose filenames name no species. Full text: `references/p
 
 A run usually has several species confs (`species_ribo.conf`,
 `species_fas.conf`). The chips under **Species** switch which one the Config tab
-reads and writes; `--species-conf` only sets the initial one.
+reads and writes. Disk progress continues to use the launch configuration.
 
 **Create species conf** clones the selected conf into `species_<name>.conf`. The
 name must be a plain slug and the file always lands beside the other species
